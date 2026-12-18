@@ -1,0 +1,48 @@
+"""Competitor Comparison API router backed by MySQL, Hindsight Recall/Reflect, and Groq."""
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from backend.database import get_db
+from backend.schemas.stage5e import ComparisonRequest, ComparisonResponse
+from backend.services.comparison_service import ComparisonService
+from backend.services.competitor_service import CompetitorNotFoundError
+from backend.services.insights_service import IntelligenceSynthesisError
+
+router = APIRouter(prefix="/api/comparison", tags=["Competitor Comparison"])
+
+
+def get_comparison_service() -> ComparisonService:
+    """Dependency provider for ComparisonService (overridable in automated tests)."""
+    return ComparisonService()
+
+
+@router.post(
+    "",
+    response_model=ComparisonResponse,
+    summary="Compare two or more competitors across historical activity and strategic dimensions",
+)
+async def compare_competitors(
+    payload: ComparisonRequest,
+    db: Session = Depends(get_db),
+    service: ComparisonService = Depends(get_comparison_service),
+) -> ComparisonResponse:
+    """Execute side-by-side comparison grounded in MySQL events, Hindsight memory, and Groq."""
+    try:
+        return await service.compare_competitors(
+            db,
+            competitor_ids=payload.competitor_ids,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+        )
+    except CompetitorNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except IntelligenceSynthesisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Competitor comparison synthesis temporarily unavailable: {exc}",
+        ) from exc

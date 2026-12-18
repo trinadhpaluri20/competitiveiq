@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+venv/
+.venv/
+env/
+
+# Environment & Secrets (NEVER commit .env files)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+*.local
+backend/app_settings.json
+
+# Certificates, Private Keys & Database Dumps (never commit live dumps/creds)
+*.pem
+*.key
+*.crt
+*.p12
+*.sql
+!database/init.sql
+*.sql.gz
+*.dump
+*.bak
+backups/
+
+# Frontend & Build Outputs
+frontend/node_modules/
+node_modules/
+frontend/dist/
+frontend/.vite/
+dist/
+build/
+
+# IDE, OS & Temporary Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+tmp/
+temp/
