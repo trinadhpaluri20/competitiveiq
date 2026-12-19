@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Brain,
   CheckCircle2,
@@ -24,6 +25,8 @@ export function InsightCard({ insight }) {
   const confMeta = getConfidenceMeta(insight.confidence);
   const supportingEvents = insight.supporting_events || [];
   const memories = insight.historical_memories || [];
+  const isEvidenceVerified = insight.evidence_verified !== false;
+  const unverifiedClaims = insight.unverified_claims || [];
 
   return (
     <Card className="flex flex-col justify-between p-5 transition-colors hover:border-[#4F46E5]/30">
@@ -33,6 +36,9 @@ export function InsightCard({ insight }) {
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={catMeta.variant}>{catMeta.label}</Badge>
             <Badge variant={confMeta.variant}>{confMeta.label}</Badge>
+            {!isEvidenceVerified ? (
+              <Badge variant="warning">Unverified Claim</Badge>
+            ) : null}
             {insight.related_competitors?.map((name, idx) => {
               const cid = insight.related_competitor_ids?.[idx];
               return cid ? (
@@ -95,9 +101,26 @@ export function InsightCard({ insight }) {
                   <li key={idx}>{fact}</li>
                 ))}
               </ul>
+            ) : !isEvidenceVerified || unverifiedClaims.length > 0 ? (
+              <div className="mt-2.5 space-y-2 rounded-md border border-[#D99525]/25 bg-[#D99525]/[0.08] p-2.5 text-xs text-[#172033]">
+                <div className="flex items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D99525]" strokeWidth={1.75} />
+                  <p className="leading-5">
+                    {insight.unverified_claim_notice ||
+                      "No supporting MySQL events were cited for this insight; statements below are unverified AI claims."}
+                  </p>
+                </div>
+                {unverifiedClaims.length > 0 ? (
+                  <ul className="list-disc space-y-1 pl-4 leading-5 text-[#172033]">
+                    {unverifiedClaims.map((claim, idx) => (
+                      <li key={idx}>{claim}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             ) : (
               <p className="mt-2 text-xs text-[#667085]">
-                Grounded directly in the supporting events and memory citations linked below.
+                No separate verified factual bullets returned; inspect linked supporting events below.
               </p>
             )}
 

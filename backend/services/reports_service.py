@@ -28,6 +28,11 @@ from backend.services.comparison_service import INSUFFICIENT_EVIDENCE_MSG, _filt
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.insights_service import INSIGHTS_ALL_SNAPSHOT_TYPES
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_all_competitors,
+    load_content_lengths,
+)
 from backend.services.stage5e_helpers import (
     build_events_digest_text,
     event_to_supporting_ref,
@@ -397,7 +402,20 @@ class ReportsService:
             )
             return self._persist_report_row(db, detail, now_utc)
 
-        events_digest = build_events_digest_text(matched_rows, max_events=24, max_chars=6800)
+        all_comps_for_patterns = load_all_competitors(db)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in matched_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            matched_rows,
+            all_competitors=all_comps_for_patterns,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1300,
+        )
+
+        events_digest = build_events_digest_text(matched_rows, max_events=24, max_chars=6000)
         reflect_block = (
             telemetry.reflect_summary[:1500]
             if telemetry.reflect_summary
@@ -412,6 +430,7 @@ class ReportsService:
             f"Report Type: {type_label} ({report_type})\n"
             f"Selected Competitors: {', '.join(comp_names)}\n"
             f"Events Matching Scope: {len(matched_rows)}\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n{events_digest}\n\n"
             f"=== HINDSIGHT REFLECT SYNTHESIS (based_on={telemetry.reflect_based_on_count}) ===\n{reflect_block}\n\n"
             f"=== HINDSIGHT RECALL MEMORIES ===\n{recall_lines}"
@@ -469,14 +488,15 @@ class ReportsService:
             groq_rep.supporting_event_ids,
             events_by_id,
         )
-        supporting_refs: List[SupportingEventRef] = list(cited_refs)
-        # Ensure at least every cited competitor observation has source links in master reference table
-        seen_ids = {ev.event_id for ev in supporting_refs}
+        # Keep observation-level source events strictly separate from verified cited events when
+        # Groq omits valid citations so supporting_events never masquerades as claim citations.
+        observation_refs: List[SupportingEventRef] = []
+        seen_obs_ids: set[int] = set()
         for obs in comp_observations:
             for ev_ref in obs.supporting_events:
-                if ev_ref.event_id not in seen_ids:
-                    seen_ids.add(ev_ref.event_id)
-                    supporting_refs.append(ev_ref)
+                if ev_ref.event_id not in seen_obs_ids:
+                    seen_obs_ids.add(ev_ref.event_id)
+                    observation_refs.append(ev_ref)
 
         raw_key_devs = [f.strip() for f in groq_rep.key_developments_facts if f.strip()]
         lim_out = groq_rep.evidence_limitations.strip() if groq_rep.evidence_limitations else None
@@ -484,10 +504,12 @@ class ReportsService:
             verified_key_devs = raw_key_devs
             unverified_claims_out: List[str] = []
             evidence_verified = True
+            supporting_refs: List[SupportingEventRef] = list(cited_refs)
         else:
             verified_key_devs = []
             unverified_claims_out = raw_key_devs
             evidence_verified = len(raw_key_devs) == 0
+            supporting_refs = []
             if raw_key_devs:
                 notice = (
                     "No verifiable MySQL source events were explicitly cited for the listed factual developments; "
@@ -529,6 +551,7 @@ class ReportsService:
             suggested_actions=[a.strip() for a in groq_rep.suggested_actions if a.strip()],
             evidence_limitations=lim_out,
             supporting_events=supporting_refs,
+            observation_supporting_events=observation_refs,
             historical_memories=memories[:12],
             hindsight=telemetry,
             warnings=warnings,

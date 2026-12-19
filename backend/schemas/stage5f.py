@@ -208,6 +208,7 @@ class ReportDetailOut(BaseModel):
     suggested_actions: List[str] = Field(default_factory=list)
     evidence_limitations: Optional[str] = None
     supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+    observation_supporting_events: List[SupportingEventRef] = Field(default_factory=list)
     historical_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
     hindsight: HindsightTelemetryOut
     warnings: List[str] = Field(default_factory=list)

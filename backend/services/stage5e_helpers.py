@@ -404,6 +404,9 @@ async def gather_hindsight_evidence(
             for b_item in verified_reflect_items:
                 _register_mem(recalled_to_memory_ref(b_item, source_kind="reflect"))
 
+    # When only end_date is specified, Hindsight's TemporalWindow still requires a start boundary
+    # and is only a ranking arm, not a filter; strict upper-bound exclusion is enforced via
+    # verify_memory_matches_scope(..., end_date=end_date) above.
     telemetry = HindsightTelemetryOut(
         bank_id=target_bank,
         recall_used=True,

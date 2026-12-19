@@ -17,6 +17,10 @@ from backend.schemas.stage5e import HindsightTelemetryOut, SupportingEventRef
 from backend.schemas.stage5f import ChatHistoryTurn, ChatResponse
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_content_lengths,
+)
 from backend.services.settings_service import AppSettingsService
 from backend.services.stage5e_helpers import (
     build_events_digest_text,
@@ -332,7 +336,18 @@ class ChatService:
                 warnings=warnings,
             )
 
-        events_digest = build_events_digest_text(ranked_rows, max_events=22, max_chars=6500)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in raw_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            raw_rows,
+            all_competitors=all_comps,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1200,
+        )
+        events_digest = build_events_digest_text(ranked_rows, max_events=22, max_chars=5600)
         cat_counts: Dict[str, int] = {}
         for ev, _comp in raw_rows:
             cat_counts[ev.category] = cat_counts.get(ev.category, 0) + 1
@@ -366,6 +381,8 @@ class ChatService:
             f"Competitors in scope: {', '.join(comp_names) if comp_names else 'All'}\n"
             f"MySQL event category counts in scope ({len(raw_rows)} total): {cat_summary}\n"
             f"{history_lines}\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n"
+            f"{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n"
             f"{events_digest or 'No MySQL events in scope.'}\n\n"
             f"=== HINDSIGHT REFLECT CONTEXT (used={telemetry.reflect_used}, based_on={telemetry.reflect_based_on_count}) ===\n"

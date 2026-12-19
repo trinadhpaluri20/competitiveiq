@@ -24,6 +24,11 @@ from backend.schemas.stage5e import (
 )
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_all_competitors,
+    load_content_lengths,
+)
 from backend.services.stage5e_helpers import (
     IntelligenceSynthesisError,
     build_events_digest_text,
@@ -444,15 +449,23 @@ class InsightsService:
                     for ev in ins.supporting_events
                     if (ev.published_at or ev.collected_at) is not None
                 ]
-                if ev_dates:
-                    matches_window = any(
-                        (norm_start is None or dt >= norm_start)
-                        and (norm_end is None or dt <= norm_end)
-                        for dt in ev_dates
+                if not ev_dates:
+                    ev_dates = [
+                        ensure_utc(dt)
+                        for dt in (ins.earliest_event_date, ins.latest_event_date)
                         if dt is not None
-                    )
-                    if not matches_window:
-                        continue
+                    ]
+                if not ev_dates:
+                    # Exclude insights with no verifiable evidence timestamps under active date filters.
+                    continue
+                matches_window = any(
+                    (norm_start is None or dt >= norm_start)
+                    and (norm_end is None or dt <= norm_end)
+                    for dt in ev_dates
+                    if dt is not None
+                )
+                if not matches_window:
+                    continue
             if query:
                 haystack = " ".join(
                     [
@@ -561,7 +574,29 @@ class InsightsService:
         if not telemetry.reflect_success and telemetry.reflect_error:
             warnings.append(f"Hindsight Reflect unavailable: {telemetry.reflect_error}")
 
-        events_digest = build_events_digest_text(event_rows, max_events=24, max_chars=7500)
+        # Compute deterministic historical pattern digest over a wider DB window so older
+        # recurring strategies remain visible even after total events exceed the 24-event cap.
+        pattern_rows = query_scoped_events(
+            db,
+            competitor_ids=scoped_ids,
+            start_date=norm_start,
+            end_date=norm_end,
+            limit=250,
+        )
+        all_comps_for_patterns = load_all_competitors(db)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in pattern_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            pattern_rows,
+            all_competitors=all_comps_for_patterns,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1400,
+        )
+
+        events_digest = build_events_digest_text(event_rows, max_events=24, max_chars=6800)
         reflect_block = (
             telemetry.reflect_summary[:1800]
             if telemetry.reflect_summary
@@ -576,6 +611,7 @@ class InsightsService:
             f"Competitors in scope: {', '.join(competitors_present)}\n"
             f"Total MySQL events in scope: {len(event_rows)}\n"
             f"{f'Analyst focus: {focus_query.strip()}' if focus_query and focus_query.strip() else ''}\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n{events_digest}\n\n"
             f"=== HINDSIGHT REFLECT LONGITUDINAL SYNTHESIS (based_on={telemetry.reflect_based_on_count} memories) ===\n{reflect_block}\n\n"
             f"=== HINDSIGHT RECALL MEMORY EXCERPTS ===\n{recall_lines}"
