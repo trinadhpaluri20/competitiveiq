@@ -71,7 +71,10 @@ export function AiAndHindsightSettingsCard({
           </p>
 
           <div className="rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] p-3.5">
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <label
+              htmlFor="settings-chat-reflect"
+              className="flex items-center justify-between gap-3 cursor-pointer"
+            >
               <div>
                 <span className="block text-xs font-semibold text-[#172033]">
                   Auto-Enable Hindsight Reflect in AI Chat
@@ -81,6 +84,8 @@ export function AiAndHindsightSettingsCard({
                 </span>
               </div>
               <input
+                id="settings-chat-reflect"
+                name="chatReflectEnabled"
                 type="checkbox"
                 aria-label="Enable Hindsight Reflect in AI Chat"
                 checked={chatReflectEnabled}

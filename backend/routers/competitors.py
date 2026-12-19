@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
+from backend.security import require_admin_key
 from backend.schemas.competitor import (
     CompetitorCreate,
     CompetitorDeleteOut,
@@ -42,6 +43,7 @@ def list_competitors(
     "",
     response_model=CompetitorDetailOut,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin_key)],
     summary="Create a new competitor and optional initial sources",
 )
 def create_competitor(
@@ -77,6 +79,7 @@ def get_competitor(
 @router.put(
     "/{competitor_id}",
     response_model=CompetitorDetailOut,
+    dependencies=[Depends(require_admin_key)],
     summary="Update competitor details",
 )
 def update_competitor(
@@ -96,6 +99,7 @@ def update_competitor(
 @router.delete(
     "/{competitor_id}",
     response_model=CompetitorDeleteOut,
+    dependencies=[Depends(require_admin_key)],
     summary="Safely delete or archive a competitor",
 )
 def delete_competitor(
@@ -119,6 +123,7 @@ def delete_competitor(
     "/{competitor_id}/sources",
     response_model=SourceOut,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin_key)],
     summary="Add a public source to a competitor",
 )
 def add_competitor_source(
@@ -138,6 +143,7 @@ def add_competitor_source(
 @router.put(
     "/{competitor_id}/sources/{source_id}",
     response_model=SourceOut,
+    dependencies=[Depends(require_admin_key)],
     summary="Update or toggle a competitor source",
 )
 def update_competitor_source(
@@ -158,6 +164,7 @@ def update_competitor_source(
 @router.delete(
     "/{competitor_id}/sources/{source_id}",
     response_model=SourceDeleteOut,
+    dependencies=[Depends(require_admin_key)],
     summary="Remove a competitor source safely",
 )
 def delete_competitor_source(

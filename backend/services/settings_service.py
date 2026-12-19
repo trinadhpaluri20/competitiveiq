@@ -2,9 +2,10 @@
 
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -22,6 +23,7 @@ from backend.schemas.stage5f import (
     SettingsResponse,
     SettingsUpdateRequest,
 )
+from backend.security import AppRateLimitState, sanitize_public_error
 from backend.services.intelligence_service import ensure_utc
 from backend.services.monitoring_service import MonitoringService
 from backend.services.scheduler_service import MONITORING_JOB_ID, MonitoringSchedulerService
@@ -134,6 +136,9 @@ class AppSettingsService:
         groq_service: Optional[GroqService] = None,
         settings_path: Optional[Path] = None,
         check_live_providers: bool = True,
+        rate_limit_state: Optional[AppRateLimitState] = None,
+        groq_cache_key: Any = None,
+        hindsight_cache_key: Any = None,
     ) -> SettingsResponse:
         """Assemble full safe Settings view with live scheduler, DB, Groq, and Hindsight telemetry."""
         env_settings = get_settings()
@@ -151,7 +156,8 @@ class AppSettingsService:
             else prefs.monitoring_interval_minutes
         )
 
-        # AI provider safe configuration & connectivity check
+        # AI provider safe configuration & cached connectivity check
+        cache_ttl = env_settings.system_status_cache_seconds
         groq_secret = env_settings.groq_api_key.get_secret_value()
         groq_configured = not is_placeholder(groq_secret)
         groq_status = "unconfigured"
@@ -161,18 +167,44 @@ class AppSettingsService:
                 groq_status = "ok"
                 groq_detail = f"Configured (model={env_settings.groq_model})."
             else:
-                g_svc = groq_service or GroqService()
-                try:
-                    res = await g_svc.check_connectivity()
-                    if res.get("ok"):
-                        groq_status = "ok"
-                        groq_detail = f"Connected to Groq API (model={res.get('model')})."
-                    else:
+                cached_groq: Optional[Tuple[str, str]] = None
+                if rate_limit_state is not None and cache_ttl > 0:
+                    now_m = time.monotonic()
+                    with rate_limit_state.provider_probe_lock:
+                        g_entry = rate_limit_state.groq_probe_cache
+                        if (
+                            g_entry is not None
+                            and (now_m - g_entry[0]) < cache_ttl
+                            and g_entry[1] == groq_cache_key
+                        ):
+                            cached_groq = g_entry[2]
+
+                if cached_groq is not None:
+                    groq_status, groq_detail = cached_groq
+                else:
+                    g_svc = groq_service or GroqService()
+                    try:
+                        res = await g_svc.check_connectivity()
+                        if res.get("ok"):
+                            groq_status = "ok"
+                            groq_detail = f"Connected to Groq API (model={res.get('model')})."
+                        else:
+                            groq_status = "error"
+                            groq_detail = "Groq API returned unexpected status."
+                    except Exception as exc:
                         groq_status = "error"
-                        groq_detail = "Groq API returned unexpected status."
-                except Exception as exc:
-                    groq_status = "error"
-                    groq_detail = _scrub_groq_secret(str(exc), g_svc._api_key)
+                        groq_detail = sanitize_public_error(
+                            _scrub_groq_secret(str(exc), g_svc._api_key),
+                            fallback="Groq API check failed.",
+                            secrets=(g_svc._api_key,),
+                        )
+                    if rate_limit_state is not None and cache_ttl > 0:
+                        with rate_limit_state.provider_probe_lock:
+                            rate_limit_state.groq_probe_cache = (
+                                time.monotonic(),
+                                groq_cache_key,
+                                (groq_status, groq_detail),
+                            )
 
         # Hindsight Cloud inventory vs MySQL retention provenance
         hs_secret = env_settings.hindsight_api_key.get_secret_value()
@@ -224,13 +256,39 @@ class AppSettingsService:
                 detail="HINDSIGHT_API_KEY is missing or placeholder.",
             )
         else:
-            inv = await hs_svc.get_bank_inventory(bank_id=env_settings.hindsight_bank_id)
+            cached_inv: Optional[dict] = None
+            if rate_limit_state is not None and cache_ttl > 0:
+                now_m = time.monotonic()
+                with rate_limit_state.provider_probe_lock:
+                    h_entry = rate_limit_state.hindsight_inventory_cache
+                    if (
+                        h_entry is not None
+                        and (now_m - h_entry[0]) < cache_ttl
+                        and h_entry[1] == hindsight_cache_key
+                    ):
+                        cached_inv = h_entry[2]
+
+            if cached_inv is not None:
+                inv = cached_inv
+            else:
+                inv = await hs_svc.get_bank_inventory(bank_id=env_settings.hindsight_bank_id)
+                if rate_limit_state is not None and cache_ttl > 0:
+                    with rate_limit_state.provider_probe_lock:
+                        rate_limit_state.hindsight_inventory_cache = (
+                            time.monotonic(),
+                            hindsight_cache_key,
+                            inv,
+                        )
             hs_connected = bool(inv.get("connected"))
             hs_err = inv.get("error")
             hs_detail = (
                 f"Connected to Hindsight Cloud v{inv.get('api_version')} (bank={inv.get('bank_id')})."
                 if hs_connected
-                else _scrub_hs_secret(str(hs_err or "Hindsight Cloud unreachable."), hs_svc._api_key)
+                else sanitize_public_error(
+                    _scrub_hs_secret(str(hs_err or "Hindsight Cloud unreachable."), hs_svc._api_key),
+                    fallback="Hindsight Cloud unreachable.",
+                    secrets=(hs_svc._api_key,),
+                )
             )
             hs_out = HindsightSettingsOut(
                 connected=hs_connected,

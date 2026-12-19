@@ -153,6 +153,7 @@ export function SourceFormModal({
               name="source_name"
               type="text"
               required
+              autoComplete="off"
               value={sourceName}
               onChange={(e) => setSourceName(e.target.value)}
               placeholder="e.g. Official News RSS"
@@ -218,6 +219,7 @@ export function SourceFormModal({
               name="url"
               type="url"
               required
+              autoComplete="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com/news"
@@ -239,7 +241,9 @@ export function SourceFormModal({
                 </label>
                 <input
                   id="source-link-selector"
+                  name="link_selector"
                   type="text"
+                  autoComplete="off"
                   value={linkSelector}
                   onChange={(e) => setLinkSelector(e.target.value)}
                   placeholder="article a[href]"
@@ -255,7 +259,9 @@ export function SourceFormModal({
                 </label>
                 <input
                   id="source-link-pattern"
+                  name="article_link_pattern"
                   type="text"
+                  autoComplete="off"
                   value={articleLinkPattern}
                   onChange={(e) => setArticleLinkPattern(e.target.value)}
                   placeholder="/news/[a-z0-9-]+"
@@ -265,8 +271,13 @@ export function SourceFormModal({
             </div>
           ) : null}
 
-          <label className="inline-flex items-center gap-2.5 text-xs font-medium text-[#172033] cursor-pointer">
+          <label
+            htmlFor="source-is-active"
+            className="inline-flex items-center gap-2.5 text-xs font-medium text-[#172033] cursor-pointer"
+          >
             <input
+              id="source-is-active"
+              name="is_active"
               type="checkbox"
               checked={isActive}
               onChange={(e) => setIsActive(e.target.checked)}

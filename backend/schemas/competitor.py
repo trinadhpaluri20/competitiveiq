@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from data_collector.models import SourceType
 from data_collector.normalizer import canonicalize_url
+from data_collector.url_security import validate_public_http_url
 
 
 def _validate_optional_http_url(v: Optional[str]) -> Optional[str]:
@@ -15,6 +16,7 @@ def _validate_optional_http_url(v: Optional[str]) -> Optional[str]:
     cleaned = v.strip()
     if not cleaned:
         return None
+    validate_public_http_url(cleaned, resolve_dns=True)
     canonicalize_url(cleaned)
     return cleaned
 
@@ -42,6 +44,7 @@ class SourceCreate(BaseModel):
     @classmethod
     def _validate_http_url(cls, v: str) -> str:
         cleaned = v.strip()
+        validate_public_http_url(cleaned, resolve_dns=True)
         canonicalize_url(cleaned)
         return cleaned
 
@@ -113,10 +116,10 @@ class CompetitorCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=150)
     website_url: Optional[str] = Field(default=None, max_length=500)
     logo_url: Optional[str] = Field(default=None, max_length=500)
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=2000)
     industry: Optional[str] = Field(default="Artificial Intelligence", max_length=150)
     is_active: bool = True
-    sources: List[SourceCreate] = Field(default_factory=list)
+    sources: List[SourceCreate] = Field(default_factory=list, max_length=20)
 
     @field_validator("name")
     @classmethod
@@ -138,7 +141,7 @@ class CompetitorUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=150)
     website_url: Optional[str] = Field(default=None, max_length=500)
     logo_url: Optional[str] = Field(default=None, max_length=500)
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=2000)
     industry: Optional[str] = Field(default=None, max_length=150)
     is_active: Optional[bool] = None
 

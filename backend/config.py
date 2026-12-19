@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -79,6 +79,72 @@ class Settings(BaseSettings):
         default=3, ge=1, le=100, alias="MONITORING_MAX_ITEMS_TO_EXTRACT"
     )
     collection_interval_minutes: int = Field(default=360, alias="COLLECTION_INTERVAL_MINUTES")
+
+    # Security, Admin Protection, Rate Limiting & Proxy Assumptions (Single-Worker)
+    admin_api_key: SecretStr = Field(default=SecretStr(""), alias="ADMIN_API_KEY")
+    public_ai_rate_limit_per_minute: int = Field(
+        default=5, ge=1, le=120, alias="PUBLIC_AI_RATE_LIMIT_PER_MINUTE"
+    )
+    public_ai_rate_limit_per_hour: int = Field(
+        default=15, ge=1, le=1000, alias="PUBLIC_AI_RATE_LIMIT_PER_HOUR"
+    )
+    global_ai_max_requests_per_hour: int = Field(
+        default=60, ge=1, le=10000, alias="GLOBAL_AI_MAX_REQUESTS_PER_HOUR"
+    )
+    hindsight_read_rate_limit_per_minute: int = Field(
+        default=20, ge=1, le=600, alias="HINDSIGHT_READ_RATE_LIMIT_PER_MINUTE"
+    )
+    hindsight_read_rate_limit_per_hour: int = Field(
+        default=120, ge=1, le=5000, alias="HINDSIGHT_READ_RATE_LIMIT_PER_HOUR"
+    )
+    global_hindsight_max_requests_per_hour: int = Field(
+        default=120, ge=1, le=10000, alias="GLOBAL_HINDSIGHT_MAX_REQUESTS_PER_HOUR"
+    )
+    trust_proxy_headers: bool = Field(default=True, alias="TRUST_PROXY_HEADERS")
+    trusted_proxy_hops: int = Field(default=1, ge=1, le=10, alias="TRUSTED_PROXY_HOPS")
+    max_request_body_bytes: int = Field(
+        default=1048576, ge=1024, le=10485760, alias="MAX_REQUEST_BODY_BYTES"
+    )
+    collector_max_response_bytes: int = Field(
+        default=2097152, ge=65536, le=20971520, alias="COLLECTOR_MAX_RESPONSE_BYTES"
+    )
+    system_status_cache_seconds: int = Field(
+        default=60, ge=0, le=3600, alias="SYSTEM_STATUS_CACHE_SECONDS"
+    )
+    expose_api_docs: Optional[bool] = Field(default=None, alias="EXPOSE_API_DOCS")
+
+    def is_production(self) -> bool:
+        """Return True when APP_ENV is set to production."""
+        return (self.app_env or "").strip().lower() == "production"
+
+    def is_development(self) -> bool:
+        """Return True when APP_ENV is set to local development."""
+        return (self.app_env or "").strip().lower() == "development"
+
+    def resolve_expose_api_docs(self) -> bool:
+        """Disable OpenAPI/Swagger endpoints in production unless explicitly overridden."""
+        if self.expose_api_docs is not None:
+            return bool(self.expose_api_docs)
+        return not self.is_production()
+
+    def allowed_cors_origins(self) -> List[str]:
+        """Return approved CORS origins; reject wildcards and dev localhost origins in production."""
+        configured = (self.frontend_origin or "").strip().rstrip("/")
+        if self.is_production():
+            lowered = configured.lower()
+            if (
+                not configured
+                or "*" in configured
+                or "localhost" in lowered
+                or "127.0.0.1" in lowered
+            ):
+                return []
+            return [configured]
+
+        origins = {"http://localhost:5173", "http://127.0.0.1:5173"}
+        if configured and "*" not in configured:
+            origins.add(configured)
+        return sorted(origins)
 
     def build_mysql_url(self, include_database: bool = True) -> URL:
         """Build a SQLAlchemy MySQL URL safely escaping credentials."""

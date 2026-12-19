@@ -10,6 +10,7 @@ from ai_engine.hindsight_service import HindsightService, _slugify
 from ai_engine.schemas import normalize_event_category
 from backend.config import get_settings
 from backend.models import Competitor, CompetitorEvent
+from backend.security import escape_like_pattern, sanitize_public_error
 from backend.schemas.stage5e import (
     HindsightTelemetryOut,
     HistoricalMemoryRef,
@@ -84,14 +85,15 @@ class TimelineService:
         if norm_end is not None:
             filters.append(effective_date <= norm_end)
         if search is not None and search.strip():
-            term = f"%{search.strip()}%"
+            escaped = escape_like_pattern(search.strip(), escape_char="!")
+            term = f"%{escaped}%"
             filters.append(
                 or_(
-                    CompetitorEvent.title.ilike(term),
-                    CompetitorEvent.summary.ilike(term),
-                    CompetitorEvent.description.ilike(term),
-                    CompetitorEvent.business_significance.ilike(term),
-                    Competitor.name.ilike(term),
+                    CompetitorEvent.title.ilike(term, escape="!"),
+                    CompetitorEvent.summary.ilike(term, escape="!"),
+                    CompetitorEvent.description.ilike(term, escape="!"),
+                    CompetitorEvent.business_significance.ilike(term, escape="!"),
+                    Competitor.name.ilike(term, escape="!"),
                 )
             )
 
@@ -144,12 +146,21 @@ class TimelineService:
                     matched_by_doc.setdefault(item.document_id, []).append(
                         recalled_to_memory_ref(item, source_kind="recall")
                     )
+            hs_secret = getattr(hindsight_service, "_api_key", "") or ""
             telemetry = HindsightTelemetryOut(
                 bank_id=rec_outcome.bank_id,
                 recall_used=True,
                 recall_success=rec_outcome.success,
                 recalled_memories_count=rec_outcome.count,
-                recall_error=rec_outcome.error,
+                recall_error=(
+                    sanitize_public_error(
+                        rec_outcome.error,
+                        fallback="Hindsight Recall temporarily unavailable.",
+                        secrets=(hs_secret,),
+                    )
+                    if rec_outcome.error
+                    else None
+                ),
             )
 
         items_out: List[TimelineEventOut] = []
@@ -246,13 +257,22 @@ class TimelineService:
                 for rel_ev, rel_comp in rel_rows
             ]
 
+        hs_secret = getattr(hindsight_service, "_api_key", "") or ""
         return TimelineEventConnectionsResponse(
             event=ev_ref,
             event_published_at=ensure_utc(ev.published_at),
             event_collected_at=ensure_utc(ev.collected_at) or ev.collected_at,
             hindsight_bank_id=ev.hindsight_bank_id,
             recall_success=rec_outcome.success,
-            recall_error=rec_outcome.error,
+            recall_error=(
+                sanitize_public_error(
+                    rec_outcome.error,
+                    fallback="Hindsight Recall temporarily unavailable.",
+                    secrets=(hs_secret,),
+                )
+                if rec_outcome.error
+                else None
+            ),
             self_memories=self_memories[:5],
             related_historical_memories=related_memories[:8],
             related_db_events=related_db_events,

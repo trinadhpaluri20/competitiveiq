@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, Calendar, CheckCheck, Menu, RefreshCw, Search, Settings } from "lucide-react";
+import { Bell, Calendar, Check, CheckCheck, Menu, RefreshCw, Search, Settings } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { DATE_RANGE_OPTIONS, useWorkspace } from "../../context/WorkspaceContext";
-import { api } from "../../services/api";
+import { api, getSessionAdminKey } from "../../services/api";
 import { cn } from "../../utils/cn";
 import { formatDateTime } from "../../utils/formatters";
 
@@ -66,21 +66,21 @@ export function TopNavbar({ onOpenMobileMenu }) {
       const res = await api.markAllNotificationsRead();
       setNotifications((prev) => prev.map((item) => ({ ...item, is_read: true })));
       setUnreadCount(Number(res?.unread_count ?? 0));
-    } catch {
-      setNotifError("Failed to mark notifications as read.");
+    } catch (err) {
+      setNotifError(err?.message || "Failed to mark notifications as read.");
     }
   }
 
   async function handleNotificationClick(item) {
-    if (!item.is_read) {
+    if (!item.is_read && getSessionAdminKey()) {
       try {
-        const res = await api.markNotificationRead(item.id);
+        const res = await api.markNotificationRead(item.id, { promptForKey: false });
         setNotifications((prev) =>
           prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
         );
         setUnreadCount(Number(res?.unread_count ?? Math.max(0, unreadCount - 1)));
       } catch {
-        // Navigate safely even if read-update fails
+        // Navigate safely without noisy errors if session key is stale or absent
       }
     }
     setNotificationsOpen(false);
@@ -89,6 +89,23 @@ export function TopNavbar({ onOpenMobileMenu }) {
         ? `/intelligence?competitor_id=${item.competitor_id}`
         : "/intelligence"
     );
+  }
+
+  async function handleExplicitMarkNotificationRead(event, item) {
+    event.stopPropagation();
+    if (item.is_read) {
+      return;
+    }
+    setNotifError("");
+    try {
+      const res = await api.markNotificationRead(item.id, { promptForKey: true });
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
+      );
+      setUnreadCount(Number(res?.unread_count ?? Math.max(0, unreadCount - 1)));
+    } catch (err) {
+      setNotifError(err?.message || "Failed to mark notification as read.");
+    }
   }
 
   return (
@@ -113,6 +130,7 @@ export function TopNavbar({ onOpenMobileMenu }) {
             id="global-search"
             name="globalSearch"
             type="search"
+            autoComplete="off"
             value={globalSearch}
             onChange={(e) => setGlobalSearch(e.target.value)}
             placeholder="Search intelligence events, competitors..."
@@ -223,34 +241,49 @@ export function TopNavbar({ onOpenMobileMenu }) {
                   </p>
                 ) : (
                   notifications.map((item) => (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      onClick={() => handleNotificationClick(item)}
                       className={cn(
-                        "block w-full px-4 py-3 text-left transition-colors hover:bg-[#F5F7FA] cursor-pointer",
+                        "px-4 py-3 transition-colors hover:bg-[#F5F7FA]",
                         !item.is_read && "bg-[#4F46E5]/[0.03]"
                       )}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="line-clamp-2 text-xs font-semibold text-[#172033]">
-                          {item.title}
+                      <button
+                        type="button"
+                        onClick={() => handleNotificationClick(item)}
+                        className="block w-full text-left cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="line-clamp-2 text-xs font-semibold text-[#172033]">
+                            {item.title}
+                          </span>
+                          {!item.is_read ? (
+                            <span
+                              title="Unread"
+                              className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#4F46E5]"
+                            />
+                          ) : null}
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-[#667085]">
+                          {item.message}
+                        </p>
+                      </button>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-[#667085] tabular-nums">
+                        <span>
+                          {item.competitor_name || "System Alert"} · {formatDateTime(item.created_at)}
                         </span>
                         {!item.is_read ? (
-                          <span
-                            title="Unread"
-                            className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#4F46E5]"
-                          />
+                          <button
+                            type="button"
+                            onClick={(e) => handleExplicitMarkNotificationRead(e, item)}
+                            className="inline-flex items-center gap-1 font-medium text-[#4F46E5] hover:underline cursor-pointer"
+                          >
+                            <Check className="h-3 w-3" strokeWidth={2} />
+                            Mark read
+                          </button>
                         ) : null}
                       </div>
-                      <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-[#667085]">
-                        {item.message}
-                      </p>
-                      <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#667085] tabular-nums">
-                        <span>{item.competitor_name || "System Alert"}</span>
-                        <span>{formatDateTime(item.created_at)}</span>
-                      </div>
-                    </button>
+                    </div>
                   ))
                 )}
               </div>

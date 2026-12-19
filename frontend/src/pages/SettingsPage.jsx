@@ -242,8 +242,10 @@ export function SettingsPage() {
                 </label>
                 <input
                   id="settings-app-name"
+                  name="appName"
                   type="text"
                   maxLength={60}
+                  autoComplete="off"
                   value={appName}
                   onChange={(e) => setAppName(e.target.value)}
                   className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs text-[#172033] focus:border-[#4F46E5] focus:outline-none"
@@ -259,6 +261,7 @@ export function SettingsPage() {
                 </label>
                 <select
                   id="settings-date-format"
+                  name="dateFormat"
                   value={dateFormat}
                   onChange={(e) => setDateFormat(e.target.value)}
                   className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs text-[#172033] focus:border-[#4F46E5] focus:outline-none cursor-pointer"
@@ -280,6 +283,7 @@ export function SettingsPage() {
                 </label>
                 <select
                   id="settings-default-range"
+                  name="defaultDateRange"
                   value={defaultDateRange}
                   onChange={(e) => setDefaultDateRange(e.target.value)}
                   className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs text-[#172033] focus:border-[#4F46E5] focus:outline-none cursor-pointer"
@@ -301,6 +305,7 @@ export function SettingsPage() {
                 </label>
                 <select
                   id="settings-timezone"
+                  name="timezone"
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
                   className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs text-[#172033] focus:border-[#4F46E5] focus:outline-none cursor-pointer"

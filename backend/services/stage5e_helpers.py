@@ -15,6 +15,7 @@ from backend.schemas.stage5e import (
     HistoricalMemoryRef,
     SupportingEventRef,
 )
+from backend.security import sanitize_public_error
 from backend.services.intelligence_service import ensure_utc
 
 
@@ -148,12 +149,25 @@ async def gather_hindsight_evidence(
     recall_ok = False
     recalled_count = 0
     recall_error: Optional[str] = None
+    hs_secret = getattr(hindsight_service, "_api_key", "") or ""
     if isinstance(recall_res, Exception):
-        recall_error = str(recall_res)
+        recall_error = sanitize_public_error(
+            str(recall_res),
+            fallback="Hindsight Recall temporarily unavailable.",
+            secrets=(hs_secret,),
+        )
     else:
         recall_ok = bool(recall_res.success)
         recalled_count = int(recall_res.count or 0)
-        recall_error = recall_res.error
+        recall_error = (
+            sanitize_public_error(
+                recall_res.error,
+                fallback="Hindsight Recall temporarily unavailable.",
+                secrets=(hs_secret,),
+            )
+            if recall_res.error
+            else None
+        )
         for r_item in recall_res.results:
             _register_mem(recalled_to_memory_ref(r_item, source_kind="recall"))
 
@@ -163,12 +177,24 @@ async def gather_hindsight_evidence(
     reflect_error: Optional[str] = None
     if run_reflect:
         if isinstance(reflect_res, Exception):
-            reflect_error = str(reflect_res)
+            reflect_error = sanitize_public_error(
+                str(reflect_res),
+                fallback="Hindsight Reflect temporarily unavailable.",
+                secrets=(hs_secret,),
+            )
         elif reflect_res is not None:
             reflect_ok = bool(reflect_res.success)
             reflect_based_on = int(reflect_res.based_on_count or 0)
             reflect_summary = reflect_res.text.strip() if reflect_res.text else None
-            reflect_error = reflect_res.error
+            reflect_error = (
+                sanitize_public_error(
+                    reflect_res.error,
+                    fallback="Hindsight Reflect temporarily unavailable.",
+                    secrets=(hs_secret,),
+                )
+                if reflect_res.error
+                else None
+            )
             for b_item in getattr(reflect_res, "based_on_items", []) or []:
                 _register_mem(recalled_to_memory_ref(b_item, source_kind="reflect"))
 

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.models import Competitor, Notification
+from backend.security import require_admin_key
 from backend.services.intelligence_service import ensure_utc
 
 router = APIRouter(prefix="/api/notifications", tags=["Notifications"])
@@ -97,6 +98,7 @@ def list_notifications(
 @router.post(
     "/{notification_id}/read",
     response_model=NotificationReadResponse,
+    dependencies=[Depends(require_admin_key)],
     summary="Mark a single MySQL notification as read",
 )
 def mark_notification_read(
@@ -128,6 +130,7 @@ def mark_notification_read(
 @router.post(
     "/read-all",
     response_model=NotificationReadResponse,
+    dependencies=[Depends(require_admin_key)],
     summary="Mark all unread notifications as read",
 )
 def mark_all_notifications_read(

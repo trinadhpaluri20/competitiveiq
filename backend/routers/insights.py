@@ -3,13 +3,18 @@
 from datetime import datetime
 from typing import Optional
 
+import logging
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.schemas.stage5e import InsightsAnalysisResponse, InsightsAnalyzeRequest
+from backend.security import require_admin_key, sanitize_public_error
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.insights_service import InsightsService, IntelligenceSynthesisError
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/insights", tags=["AI Insights"])
 
@@ -54,6 +59,7 @@ def get_insights(
 @router.post(
     "/analyze",
     response_model=InsightsAnalysisResponse,
+    dependencies=[Depends(require_admin_key)],
     summary="Synthesize evidence-grounded AI insights via Hindsight Recall/Reflect and Groq",
 )
 async def analyze_insights(
@@ -78,7 +84,11 @@ async def analyze_insights(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     except IntelligenceSynthesisError as exc:
+        logger.warning("AI insights synthesis failed: %s", exc)
+        safe_msg = sanitize_public_error(
+            str(exc), fallback="AI insights synthesis temporarily unavailable."
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"AI insights synthesis temporarily unavailable: {exc}",
+            detail=safe_msg,
         ) from exc

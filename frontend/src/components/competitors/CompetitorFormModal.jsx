@@ -14,8 +14,13 @@ function isValidHttpUrl(value) {
   }
 }
 
+let nextInitialSourceRowId = 1;
+
 function makeEmptyInitialSource() {
+  const rowId = `row-${nextInitialSourceRowId}`;
+  nextInitialSourceRowId += 1;
   return {
+    _rowId: rowId,
     source_name: "",
     source_type: "rss",
     url: "",
@@ -214,6 +219,7 @@ export function CompetitorFormModal({
                 name="name"
                 type="text"
                 required
+                autoComplete="organization"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Mistral AI"
@@ -235,6 +241,7 @@ export function CompetitorFormModal({
                 id="competitor-website"
                 name="website_url"
                 type="url"
+                autoComplete="url"
                 value={websiteUrl}
                 onChange={(e) => setWebsiteUrl(e.target.value)}
                 placeholder="https://example.com"
@@ -256,6 +263,7 @@ export function CompetitorFormModal({
                 id="competitor-industry"
                 name="industry"
                 type="text"
+                autoComplete="off"
                 value={industry}
                 onChange={(e) => setIndustry(e.target.value)}
                 placeholder="e.g. Artificial Intelligence"
@@ -274,6 +282,7 @@ export function CompetitorFormModal({
                 id="competitor-logo-url"
                 name="logo_url"
                 type="url"
+                autoComplete="url"
                 value={logoUrl}
                 onChange={(e) => setLogoUrl(e.target.value)}
                 placeholder="https://example.com/logo.png"
@@ -295,6 +304,7 @@ export function CompetitorFormModal({
                 id="competitor-description"
                 name="description"
                 rows={3}
+                autoComplete="off"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Brief summary of core products, models, and competitive focus."
@@ -303,8 +313,13 @@ export function CompetitorFormModal({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="inline-flex items-center gap-2.5 text-xs font-medium text-[#172033] cursor-pointer">
+              <label
+                htmlFor="competitor-is-active"
+                className="inline-flex items-center gap-2.5 text-xs font-medium text-[#172033] cursor-pointer"
+              >
                 <input
+                  id="competitor-is-active"
+                  name="is_active"
                   type="checkbox"
                   checked={isActive}
                   onChange={(e) => setIsActive(e.target.checked)}
@@ -341,9 +356,14 @@ export function CompetitorFormModal({
                 <div className="mt-3 space-y-3">
                   {initialSources.map((src, idx) => {
                     const rowErr = fieldErrors.sources?.[idx] || {};
+                    const rowUid = src._rowId || `row-${idx}`;
+                    const nameInputId = `competitor-initial-source-${rowUid}-name`;
+                    const typeSelectId = `competitor-initial-source-${rowUid}-type`;
+                    const maxItemsInputId = `competitor-initial-source-${rowUid}-max-items`;
+                    const urlInputId = `competitor-initial-source-${rowUid}-url`;
                     return (
                       <div
-                        key={idx}
+                        key={rowUid}
                         className="rounded-lg border border-[#E6EAF0] bg-[#F5F7FA] p-3"
                       >
                         <div className="flex items-center justify-between gap-2 pb-2">
@@ -362,11 +382,17 @@ export function CompetitorFormModal({
 
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                           <div>
-                            <label className="block text-[11px] font-medium text-[#667085]">
+                            <label
+                              htmlFor={nameInputId}
+                              className="block text-[11px] font-medium text-[#667085]"
+                            >
                               Source Name
                             </label>
                             <input
+                              id={nameInputId}
+                              name={`initial_source_${rowUid}_name`}
                               type="text"
+                              autoComplete="off"
                               value={src.source_name}
                               onChange={(e) =>
                                 handleSourceChange(idx, "source_name", e.target.value)
@@ -382,10 +408,15 @@ export function CompetitorFormModal({
                           </div>
 
                           <div>
-                            <label className="block text-[11px] font-medium text-[#667085]">
+                            <label
+                              htmlFor={typeSelectId}
+                              className="block text-[11px] font-medium text-[#667085]"
+                            >
                               Type
                             </label>
                             <select
+                              id={typeSelectId}
+                              name={`initial_source_${rowUid}_type`}
                               value={src.source_type}
                               onChange={(e) =>
                                 handleSourceChange(idx, "source_type", e.target.value)
@@ -398,13 +429,19 @@ export function CompetitorFormModal({
                           </div>
 
                           <div>
-                            <label className="block text-[11px] font-medium text-[#667085]">
+                            <label
+                              htmlFor={maxItemsInputId}
+                              className="block text-[11px] font-medium text-[#667085]"
+                            >
                               Max Items
                             </label>
                             <input
+                              id={maxItemsInputId}
+                              name={`initial_source_${rowUid}_max_items`}
                               type="number"
                               min={1}
                               max={50}
+                              autoComplete="off"
                               value={src.max_items}
                               onChange={(e) =>
                                 handleSourceChange(idx, "max_items", e.target.value)
@@ -419,11 +456,17 @@ export function CompetitorFormModal({
                           </div>
 
                           <div className="sm:col-span-3">
-                            <label className="block text-[11px] font-medium text-[#667085]">
+                            <label
+                              htmlFor={urlInputId}
+                              className="block text-[11px] font-medium text-[#667085]"
+                            >
                               Source URL
                             </label>
                             <input
+                              id={urlInputId}
+                              name={`initial_source_${rowUid}_url`}
                               type="url"
+                              autoComplete="url"
                               value={src.url}
                               onChange={(e) =>
                                 handleSourceChange(idx, "url", e.target.value)

@@ -250,7 +250,7 @@ Set-Location -Path "frontend"; npm run build; Set-Location -Path ".."
 
 ## Known Limitations
 
-1. **Single-Worker Scheduler**: In-process APScheduler and execution locking assume single-worker Uvicorn deployment (`--workers 1`); multi-worker deployment would require external distributed scheduling/locking.
+1. **Single-Worker Scheduler & In-Memory Rate Limits**: In-process APScheduler, execution locking, rate-limit sliding windows (`PUBLIC_AI_*`, `HINDSIGHT_READ_*`), global hourly AI/Hindsight budgets, and upstream probe caches require a single-worker Uvicorn deployment (`--workers 1` and 1 replica). Counters reset on process restart and do not coordinate across multiple replicas without external shared storage (e.g., Redis).
 2. **Groq API Rate Limits**: Free-tier quotas for `qwen/qwen3.8-27b` (`1000` output tokens/minute, `100` requests/day) constrain rapid consecutive extractions and analyses; CompetitorIQ paces requests (`45s` interval) and preserves unextracted items in MySQL for automatic retry on later cycles.
 3. **Authentication**: No authentication/user login layer is included by project specification (single workspace deployment).
 4. **Custom Logo Slot**: The sidebar brand slot intentionally remains a neutral empty placeholder until the official CompetitorIQ logo asset is integrated.

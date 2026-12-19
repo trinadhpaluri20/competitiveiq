@@ -1,5 +1,6 @@
 import { Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/layout";
+import { AdminKeyModal } from "./components/layout/AdminKeyModal";
 import { WorkspaceProvider } from "./context/WorkspaceContext";
 import {
   AiChatPage,
@@ -33,6 +34,7 @@ export default function App() {
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>
+      <AdminKeyModal />
     </WorkspaceProvider>
   );
 }

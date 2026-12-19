@@ -22,9 +22,12 @@ class DataCollectorPipeline:
         self,
         http_client: Optional[PoliteHttpClient] = None,
         deduplicator: Optional[DuplicateDetector] = None,
+        max_response_bytes: Optional[int] = None,
     ) -> None:
         self._owns_client = http_client is None
-        self.http_client = http_client or PoliteHttpClient()
+        self.http_client = http_client or PoliteHttpClient(
+            max_response_bytes=max_response_bytes
+        )
         self.deduplicator = deduplicator or DuplicateDetector()
         self.rss_collector = RSSCollector(self.http_client)
         self.webpage_collector = WebpageCollector(self.http_client)

@@ -21,6 +21,7 @@ from backend.schemas.event import (
     SchedulerStatusOut,
     SourceMonitoringStatusOut,
 )
+from backend.security import sanitize_public_error
 from backend.services.intelligence_service import ensure_utc
 from data_collector.models import CollectedItem, CollectionResult, CompetitorSource
 from data_collector.normalizer import DuplicateDetector
@@ -401,7 +402,10 @@ class MonitoringService:
                         source_map[(comp_name, src_row.source_name)] = (src_row, comp_name)
 
                     # Step 2 & 3: Collect and normalize via Stage 2 DataCollectorPipeline.
-                    with DataCollectorPipeline(deduplicator=deduplicator) as pipeline:
+                    with DataCollectorPipeline(
+                        deduplicator=deduplicator,
+                        max_response_bytes=settings.collector_max_response_bytes,
+                    ) as pipeline:
                         collection_result: CollectionResult = pipeline.collect_all(
                             sources=collector_sources
                         )
@@ -418,13 +422,33 @@ class MonitoringService:
                         src_row.updated_at = collected_at_now
                         if report.robots_blocked > 0 and report.items_collected == 0:
                             src_row.last_status = "robots_blocked"
-                            src_row.last_error = report.error
+                            safe_err = sanitize_public_error(
+                                report.error,
+                                fallback="Collection blocked by robots.txt policy.",
+                            )
+                            src_row.last_error = safe_err
                             if report.error:
-                                collection_errors.append(report.error)
+                                logger.warning(
+                                    "Collection robots-blocked for %s (%s): %s",
+                                    report.competitor_name,
+                                    report.source_name,
+                                    report.error,
+                                )
+                                collection_errors.append(safe_err)
                         elif report.error:
                             src_row.last_status = "error"
-                            src_row.last_error = report.error
-                            collection_errors.append(report.error)
+                            safe_err = sanitize_public_error(
+                                report.error,
+                                fallback="Collection failed for source.",
+                            )
+                            src_row.last_error = safe_err
+                            logger.warning(
+                                "Collection error for %s (%s): %s",
+                                report.competitor_name,
+                                report.source_name,
+                                report.error,
+                            )
+                            collection_errors.append(safe_err)
                         else:
                             src_row.last_status = "ok"
                             src_row.last_error = None
@@ -537,8 +561,11 @@ class MonitoringService:
                             extraction_failures += 1
                             if getattr(proc, "rate_limited", False):
                                 rate_limited_failures += 1
+                            safe_proc_err = sanitize_public_error(
+                                proc.error, fallback="AI extraction failed."
+                            )
                             content_row.processing_status = "failed"
-                            content_row.processing_error = proc.error
+                            content_row.processing_error = safe_proc_err
                             if proc.error:
                                 logger.warning(
                                     "Groq extraction failed for content_id=%s (%s): %s",
@@ -546,7 +573,7 @@ class MonitoringService:
                                     content_row.source_url,
                                     proc.error,
                                 )
-                                processing_errors.append(proc.error)
+                                processing_errors.append(safe_proc_err)
                             continue
 
                         event = proc.extracted_event
@@ -601,11 +628,15 @@ class MonitoringService:
                         else:
                             hs_status = "failed"
                             hs_count = 0
-                            hs_err = (
+                            raw_hs_err = (
                                 (proc.retain_outcome.error if proc.retain_outcome else None)
                                 or proc.error
                                 or orch_res.bank_status.error
                                 or "Hindsight retention failed."
+                            )
+                            hs_err = sanitize_public_error(
+                                raw_hs_err,
+                                fallback="Hindsight retention failed.",
                             )
                             hs_retained_at = None
                             hindsight_failures += 1
@@ -613,7 +644,7 @@ class MonitoringService:
                                 "Hindsight retention failed for content_id=%s (%s): %s",
                                 content_row.id,
                                 content_row.source_url,
-                                hs_err,
+                                raw_hs_err,
                             )
                             processing_errors.append(hs_err)
 

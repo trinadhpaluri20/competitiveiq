@@ -27,6 +27,7 @@ from backend.routers.settings import (
     get_settings_hindsight_service,
 )
 from backend.routers.system import _get_groq_service, _get_hindsight_service
+from backend.security import rate_limit_public_ai
 from backend.services.chat_service import ChatService, _GroqChatPayload
 from backend.services.insights_service import INSIGHTS_REPORT_TYPE
 from backend.services.reports_service import (
@@ -81,6 +82,9 @@ def isolated_stage5f_env(tmp_path):
     settings_file = tmp_path / "test_app_settings.json"
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_app_settings_path] = lambda: settings_file
+    # Stage 5F workflow test issues >5 rapid sequential /api/chat calls from testclient;
+    # bypass per-IP rate limiter here (strictly tested in tests/test_stage6_security.py).
+    app.dependency_overrides[rate_limit_public_ai] = lambda: None
 
     with TestClient(app) as client:
         yield app, client, TestingSessionLocal, scheduler, settings_file

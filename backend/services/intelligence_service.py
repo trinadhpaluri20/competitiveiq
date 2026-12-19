@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ai_engine.schemas import normalize_event_category
 from backend.models import Competitor, CompetitorEvent
 from backend.schemas.event import CompetitorEventOut, EventsListResponse
+from backend.security import escape_like_pattern
 
 VALID_IMPORTANCES = frozenset({"high", "medium", "low"})
 
@@ -115,14 +116,15 @@ class IntelligenceService:
         if norm_end is not None:
             filters.append(effective_date <= norm_end)
         if search is not None and search.strip():
-            term = f"%{search.strip()}%"
+            escaped = escape_like_pattern(search.strip(), escape_char="!")
+            term = f"%{escaped}%"
             filters.append(
                 or_(
-                    CompetitorEvent.title.ilike(term),
-                    CompetitorEvent.summary.ilike(term),
-                    CompetitorEvent.description.ilike(term),
-                    CompetitorEvent.business_significance.ilike(term),
-                    Competitor.name.ilike(term),
+                    CompetitorEvent.title.ilike(term, escape="!"),
+                    CompetitorEvent.summary.ilike(term, escape="!"),
+                    CompetitorEvent.description.ilike(term, escape="!"),
+                    CompetitorEvent.business_significance.ilike(term, escape="!"),
+                    Competitor.name.ilike(term, escape="!"),
                 )
             )
 

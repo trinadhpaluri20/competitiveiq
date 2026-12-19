@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
+from backend.security import require_admin_key
 from backend.schemas.event import (
     MonitoringRunRequest,
     MonitoringRunSummary,
@@ -28,6 +29,7 @@ def get_monitoring_service() -> MonitoringService:
 @router.post(
     "/run",
     response_model=MonitoringRunSummary,
+    dependencies=[Depends(require_admin_key)],
     summary="Execute manual competitor monitoring pipeline",
 )
 async def run_monitoring(

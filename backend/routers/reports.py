@@ -1,6 +1,7 @@
 """Competitive Intelligence Reports & PDF export router backed by MySQL `reports`."""
 
 import asyncio
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
@@ -13,6 +14,7 @@ from backend.schemas.stage5f import (
     ReportGenerateRequest,
     ReportListResponse,
 )
+from backend.security import rate_limit_pdf_export, require_admin_key, sanitize_public_error
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.insights_service import IntelligenceSynthesisError
 from backend.services.pdf_export_service import generate_report_pdf_bytes
@@ -21,6 +23,8 @@ from backend.services.reports_service import (
     ReportNotFoundError,
     ReportsService,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/reports", tags=["Reports"])
 
@@ -58,6 +62,7 @@ def list_reports(
     "/generate",
     response_model=ReportDetailOut,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin_key)],
     summary="Generate and persist a structured intelligence report from MySQL and Hindsight",
 )
 async def generate_report(
@@ -82,9 +87,13 @@ async def generate_report(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     except IntelligenceSynthesisError as exc:
+        logger.warning("Report synthesis failed: %s", exc)
+        safe_msg = sanitize_public_error(
+            str(exc), fallback="Report synthesis temporarily unavailable."
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Report synthesis temporarily unavailable: {exc}",
+            detail=safe_msg,
         ) from exc
 
 
@@ -107,6 +116,7 @@ def get_report(
 @router.delete(
     "/{report_id}",
     response_model=ReportDeleteResponse,
+    dependencies=[Depends(require_admin_key)],
     summary="Delete a saved user report without deleting historical events or AI Insights snapshots",
 )
 def delete_report(
@@ -124,6 +134,7 @@ def delete_report(
 
 @router.get(
     "/{report_id}/pdf",
+    dependencies=[Depends(rate_limit_pdf_export)],
     summary="Download a formatted PDF export for a saved intelligence report",
 )
 async def download_report_pdf(

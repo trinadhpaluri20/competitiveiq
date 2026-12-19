@@ -29,6 +29,8 @@ export function SavedReportsList({
               strokeWidth={1.75}
             />
             <input
+              id="reports-archive-search"
+              name="reportsArchiveSearch"
               type="search"
               aria-label="Search saved reports"
               value={search}
@@ -40,6 +42,8 @@ export function SavedReportsList({
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
             <select
+              id="reports-filter-type"
+              name="reportsFilterType"
               aria-label="Filter reports by type"
               value={filterType}
               onChange={(e) => onFilterTypeChange(e.target.value)}
@@ -54,6 +58,8 @@ export function SavedReportsList({
             </select>
 
             <select
+              id="reports-filter-competitor"
+              name="reportsFilterCompetitor"
               aria-label="Filter reports by competitor"
               value={filterCompetitorId}
               onChange={(e) => onFilterCompetitorChange(e.target.value)}

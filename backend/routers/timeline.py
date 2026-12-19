@@ -3,12 +3,13 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from ai_engine.hindsight_service import HindsightService
 from backend.database import get_db
 from backend.schemas.stage5e import TimelineEventConnectionsResponse, TimelineResponse
+from backend.security import rate_limit_hindsight_read
 from backend.services.timeline_service import EventNotFoundError, TimelineService
 
 router = APIRouter(prefix="/api/timeline", tags=["Historical Timeline"])
@@ -25,6 +26,7 @@ def get_timeline_hindsight_service() -> HindsightService:
     summary="Get chronological timeline of competitor events with optional Hindsight memory context",
 )
 async def get_historical_timeline(
+    request: Request,
     competitor_id: Optional[int] = Query(default=None, ge=1),
     category: Optional[str] = Query(default=None),
     importance: Optional[str] = Query(default=None),
@@ -39,6 +41,8 @@ async def get_historical_timeline(
     hindsight_service: HindsightService = Depends(get_timeline_hindsight_service),
 ) -> TimelineResponse:
     """Return chronological events preserving distinct publication and collection timestamps."""
+    if include_memory_context:
+        rate_limit_hindsight_read(request)
     try:
         return await TimelineService.get_timeline(
             db,
@@ -63,6 +67,7 @@ async def get_historical_timeline(
 @router.get(
     "/events/{event_id}/connections",
     response_model=TimelineEventConnectionsResponse,
+    dependencies=[Depends(rate_limit_hindsight_read)],
     summary="Recall Hindsight historical memory connections for a timeline event",
 )
 async def get_timeline_event_connections(

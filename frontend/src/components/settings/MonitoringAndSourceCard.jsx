@@ -57,7 +57,10 @@ export function MonitoringAndSourceCard({
         {/* Editable Monitoring Controls */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="rounded-lg border border-[#E6EAF0] bg-[#F5F7FA] p-3.5">
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <label
+              htmlFor="settings-monitoring-enabled"
+              className="flex items-center justify-between gap-3 cursor-pointer"
+            >
               <div>
                 <span className="block text-xs font-semibold text-[#172033]">
                   Automatic Monitoring
@@ -67,6 +70,8 @@ export function MonitoringAndSourceCard({
                 </span>
               </div>
               <input
+                id="settings-monitoring-enabled"
+                name="monitoringEnabled"
                 type="checkbox"
                 aria-label="Enable automatic monitoring scheduler"
                 checked={formEnabled}
@@ -85,9 +90,11 @@ export function MonitoringAndSourceCard({
             </label>
             <input
               id="settings-interval-minutes"
+              name="monitoringIntervalMinutes"
               type="number"
               min={1}
               max={10080}
+              autoComplete="off"
               value={formInterval}
               onChange={(e) => onIntervalChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs text-[#172033] tabular-nums focus:border-[#4F46E5] focus:outline-none"
@@ -104,9 +111,11 @@ export function MonitoringAndSourceCard({
             </label>
             <input
               id="settings-max-items"
+              name="monitoringMaxItems"
               type="number"
               min={1}
               max={100}
+              autoComplete="off"
               value={formMaxItems}
               onChange={(e) => onMaxItemsChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs text-[#172033] tabular-nums focus:border-[#4F46E5] focus:outline-none"

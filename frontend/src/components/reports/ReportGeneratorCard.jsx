@@ -56,6 +56,7 @@ export function ReportGeneratorCard({
             </label>
             <select
               id="report-type-select"
+              name="reportType"
               value={reportType}
               onChange={(e) => onReportTypeChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[#E6EAF0] bg-[#FFFFFF] px-3 text-xs font-medium text-[#172033] focus:border-[#4F46E5] focus:outline-none cursor-pointer"
@@ -77,7 +78,9 @@ export function ReportGeneratorCard({
             </label>
             <input
               id="report-custom-title"
+              name="reportCustomTitle"
               type="text"
+              autoComplete="off"
               value={customTitle}
               onChange={(e) => onCustomTitleChange(e.target.value)}
               placeholder="e.g., Q4 Frontier AI Competitive Brief"
@@ -149,6 +152,7 @@ export function ReportGeneratorCard({
             </label>
             <input
               id="report-start-date"
+              name="reportStartDate"
               type="date"
               value={startDate}
               onChange={(e) => onStartDateChange(e.target.value)}
@@ -160,6 +164,7 @@ export function ReportGeneratorCard({
             </label>
             <input
               id="report-end-date"
+              name="reportEndDate"
               type="date"
               value={endDate}
               onChange={(e) => onEndDateChange(e.target.value)}

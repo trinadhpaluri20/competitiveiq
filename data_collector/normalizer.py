@@ -87,6 +87,8 @@ def canonicalize_url(url: str, base_url: Optional[str] = None) -> str:
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(f"Unsupported or incomplete URL: {resolved!r}")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"Embedded URL credentials are not allowed: {resolved!r}")
 
     hostname = (parts.hostname or "").lower()
     if not hostname:
