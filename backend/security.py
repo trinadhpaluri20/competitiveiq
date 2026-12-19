@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import ipaddress
 import logging
+import math
 import re
 import threading
 import time
 from collections import defaultdict, deque
-from typing import Any, Callable, Deque, Dict, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Deque, Dict, Optional, Sequence, Tuple
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
@@ -19,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
-# Patterns scrubbed from public API error details & stored failure summaries.
-_SENSITIVE_ERROR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+# Patterns scrubbed from error strings BEFORE classification so secrets/paths never leak.
+_CREDENTIAL_AND_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgsk_[A-Za-z0-9_-]{8,}\b"), "***REDACTED_KEY***"),
     (re.compile(r"\bhsk_[A-Za-z0-9_-]{8,}\b"), "***REDACTED_KEY***"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "***REDACTED_KEY***"),
@@ -30,8 +32,32 @@ _SENSITIVE_ERROR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bhttps?://[^:/@\s]+:[^/@\s]+@[^\s'\"]+", re.IGNORECASE), "[redacted-url]"),
     (re.compile(r"\bhttps?://[^/\s]+:\d+[^\s'\",)]*", re.IGNORECASE), "[redacted-internal-url]"),
     (re.compile(r"\b(?:[A-Za-z]:\\|/app/|/usr/src/)[^\s'\",)]+"), "[internal-path]"),
-    (re.compile(r"Error code:\s*\d+\s*-\s*\{.*\}", re.DOTALL), "Upstream API request rejected."),
 )
+
+# Generic upstream error redaction applied AFTER specific status/rate-limit/auth/timeout classification.
+_RAW_UPSTREAM_BODY_PATTERN: tuple[re.Pattern[str], str] = (
+    re.compile(r"Error code:\s*\d+\s*-\s*.*$", re.DOTALL | re.IGNORECASE),
+    "Upstream API request rejected.",
+)
+
+# Strict HTTP status detection so digits embedded in IDs/ports/model names (e.g. foo-429b) never match.
+_HTTP_STATUS_PATTERNS: Dict[int, re.Pattern[str]] = {
+    code: re.compile(
+        rf"(?:"
+        rf"(?:\berror\s+code|\bstatus(?:[_\s]+code)?)\s*[:=]\s*"
+        rf"|\bhttp(?:/\d(?:\.\d)?)?\s+"
+        rf"|\b(?:groq|recall|reflect|hindsight|api)\s+"
+        rf"|[\(\[]"
+        rf"){code}(?![a-z0-9_-])",
+        re.IGNORECASE,
+    )
+    for code in (401, 403, 429, 502, 503, 504)
+}
+
+
+def _has_http_status(lowered_text: str, code: int) -> bool:
+    pattern = _HTTP_STATUS_PATTERNS.get(code)
+    return bool(pattern and pattern.search(lowered_text))
 
 
 def _is_trusted_proxy_peer(peer_host: Optional[str]) -> bool:
@@ -251,6 +277,9 @@ class AppRateLimitState:
         self.provider_probe_lock = threading.Lock()
         self.groq_probe_cache: Optional[Tuple[float, Any, Tuple[str, str]]] = None
         self.hindsight_inventory_cache: Optional[Tuple[float, Any, Dict[str, Any]]] = None
+        self._inflight_probes: Dict[
+            Tuple[str, Any], Tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]]
+        ] = {}
 
     def reconfigure_from_settings(self) -> None:
         """Refresh limits when Settings change (helpful in tests)."""
@@ -389,30 +418,52 @@ def sanitize_public_error(
         if secret and len(secret) >= 4:
             text = text.replace(secret, "***REDACTED***")
 
-    for pattern, repl in _SENSITIVE_ERROR_PATTERNS:
+    for pattern, repl in _CREDENTIAL_AND_PATH_PATTERNS:
         text = pattern.sub(repl, text)
 
     lowered = text.lower()
-    if any(
+    has_429_status = _has_http_status(lowered, 429)
+    is_rate_limit_signal = has_429_status or any(
         tok in lowered
         for tok in (
-            "429",
             "rate limit",
+            "rate-limit",
+            "rate_limit_exceeded",
             "too many requests",
             "tokens per minute",
             "requests per minute",
-            "quota",
+            "requests per day",
+            "(rpd)",
+            "daily quota",
         )
-    ):
+    )
+    is_daily_quota_signal = any(
+        tok in lowered
+        for tok in (
+            "daily quota",
+            "requests per day",
+            "(rpd)",
+            "quota exhausted",
+            "quota exceeded",
+            "settings/billing",
+        )
+    ) or ("quota" in lowered and (has_429_status or "rate limit" in lowered))
+
+    if is_daily_quota_signal:
+        return (
+            "Upstream AI daily quota exhausted. "
+            "Please wait for quota reset or check provider billing."
+        )
+    if is_rate_limit_signal:
         return "Upstream AI service is temporarily rate-limited. Please retry shortly."
+    if _has_http_status(lowered, 504):
+        return "Upstream service gateway timed out (HTTP 504)."
     if any(tok in lowered for tok in ("timeout", "timed out")):
         return "Upstream service request timed out. Please retry shortly."
-    if "503" in lowered:
+    if _has_http_status(lowered, 503):
         return "Upstream service temporarily unavailable (HTTP 503)."
-    if "502" in lowered:
+    if _has_http_status(lowered, 502):
         return "Upstream service temporarily unavailable (HTTP 502)."
-    if "504" in lowered:
-        return "Upstream service gateway timed out (HTTP 504)."
     if any(
         tok in lowered
         for tok in (
@@ -440,14 +491,183 @@ def sanitize_public_error(
         )
     ):
         return fallback
-    if any(tok in lowered for tok in ("401", "403", "unauthorized", "invalid_api_key", "authentication")):
+    if (
+        _has_http_status(lowered, 401)
+        or _has_http_status(lowered, 403)
+        or any(tok in lowered for tok in ("unauthorized", "invalid_api_key", "authentication"))
+    ):
         return "Upstream service credentials could not be verified."
     if "malformed json" in lowered or "schema validation" in lowered or "empty response" in lowered:
         return "Upstream AI returned an invalid structured response."
 
+    text = _RAW_UPSTREAM_BODY_PATTERN[0].sub(_RAW_UPSTREAM_BODY_PATTERN[1], text)
     compact = " ".join(text.split())
     if not compact:
         return fallback
     if len(compact) > max_length:
         return compact[: max_length - 3].rstrip() + "..."
     return compact
+
+
+def compute_safe_retry_after_header(
+    retry_after_seconds: Optional[float],
+) -> Optional[Dict[str, str]]:
+    """Build a safe HTTP Retry-After header ONLY from reliable positive numeric hints."""
+    if retry_after_seconds is None or isinstance(retry_after_seconds, bool):
+        return None
+    try:
+        numeric = float(retry_after_seconds)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        return None
+    bounded_secs = min(86400, max(1, math.ceil(numeric)))
+    return {"Retry-After": str(bounded_secs)}
+
+
+def _prepare_error_message_for_sanitization(exc: Exception) -> str:
+    """Annotate RateLimit/quota exception flags before running sanitize_public_error."""
+    raw_msg = str(exc)
+    if getattr(exc, "is_daily_limit", False) and "daily quota" not in raw_msg.lower():
+        return f"daily quota exhausted (429): {raw_msg}"
+    if getattr(exc, "is_rate_limit", False) and "429" not in raw_msg and "rate limit" not in raw_msg.lower():
+        return f"rate limit (429): {raw_msg}"
+    return raw_msg
+
+
+def build_synthesis_error_http_exception(
+    exc: Exception,
+    *,
+    fallback: str,
+) -> HTTPException:
+    """Create a sanitized HTTP 503 exception with optional safe Retry-After header."""
+    raw_msg = _prepare_error_message_for_sanitization(exc)
+    safe_msg = sanitize_public_error(raw_msg, fallback=fallback)
+    headers = compute_safe_retry_after_header(getattr(exc, "retry_after_seconds", None))
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=safe_msg,
+        headers=headers,
+    )
+
+
+async def run_cached_singleflight_probe(
+    rate_limit_state: Optional[AppRateLimitState],
+    *,
+    probe_name: str,
+    cache_attr: str,
+    cache_key: Any,
+    cache_ttl: int,
+    probe_fn: Callable[[], Awaitable[Any]],
+) -> Any:
+    """Execute an async provider probe with TTL caching and cancellation-safe single-flight sharing."""
+    if rate_limit_state is None:
+        return await probe_fn()
+
+    if cache_ttl > 0:
+        now_m = time.monotonic()
+        with rate_limit_state.provider_probe_lock:
+            entry = getattr(rate_limit_state, cache_attr, None)
+            if (
+                entry is not None
+                and (now_m - entry[0]) < cache_ttl
+                and entry[1] == cache_key
+            ):
+                return entry[2]
+
+    loop = asyncio.get_running_loop()
+    inflight_key = (probe_name, cache_key)
+    shared_task: Optional[asyncio.Task[Any]] = None
+
+    with rate_limit_state.provider_probe_lock:
+        if cache_ttl > 0:
+            now_m = time.monotonic()
+            entry = getattr(rate_limit_state, cache_attr, None)
+            if (
+                entry is not None
+                and (now_m - entry[0]) < cache_ttl
+                and entry[1] == cache_key
+            ):
+                return entry[2]
+
+        existing = rate_limit_state._inflight_probes.get(inflight_key)
+        if existing is not None and existing[0] is loop and not existing[1].done():
+            shared_task = existing[1]
+        else:
+            async def _run_and_finalize() -> Any:
+                current = asyncio.current_task()
+                try:
+                    result = await probe_fn()
+                except BaseException:
+                    raise
+                else:
+                    if cache_ttl > 0:
+                        with rate_limit_state.provider_probe_lock:
+                            setattr(
+                                rate_limit_state,
+                                cache_attr,
+                                (time.monotonic(), cache_key, result),
+                            )
+                    return result
+                finally:
+                    with rate_limit_state.provider_probe_lock:
+                        cur = rate_limit_state._inflight_probes.get(inflight_key)
+                        if cur is not None and cur[1] is current:
+                            rate_limit_state._inflight_probes.pop(inflight_key, None)
+
+            def _observe_task_exception(done_task: asyncio.Task[Any]) -> None:
+                if done_task.cancelled():
+                    return
+                exc = done_task.exception()
+                if exc is not None:
+                    logger.debug(
+                        "Single-flight probe %s failed: %s",
+                        probe_name,
+                        type(exc).__name__,
+                    )
+
+            shared_task = loop.create_task(_run_and_finalize())
+            shared_task.add_done_callback(_observe_task_exception)
+            rate_limit_state._inflight_probes[inflight_key] = (loop, shared_task)
+
+    return await asyncio.shield(shared_task)
+
+
+async def run_cached_groq_probe(
+    rate_limit_state: Optional[AppRateLimitState],
+    *,
+    groq_service: Any,
+    cache_ttl: int,
+    cache_key: Any,
+    scrub_secret_fn: Callable[[str, str], str],
+) -> Tuple[str, str]:
+    """Run cached single-flight Groq connectivity probe returning normalized (status, detail)."""
+
+    async def _execute() -> Tuple[str, str]:
+        try:
+            res = await groq_service.check_connectivity()
+            if res.get("ok"):
+                return "ok", f"Connected to Groq API (model={res.get('model')})."
+            raw_detail = str(res.get("detail") or "Groq API returned unexpected status.")
+            return "error", sanitize_public_error(
+                scrub_secret_fn(raw_detail, getattr(groq_service, "_api_key", "") or ""),
+                fallback="Groq API returned unexpected status.",
+                secrets=(getattr(groq_service, "_api_key", "") or "",),
+            )
+        except Exception as exc:
+            secret = getattr(groq_service, "_api_key", "") or ""
+            raw_msg = _prepare_error_message_for_sanitization(exc)
+            return "error", sanitize_public_error(
+                scrub_secret_fn(raw_msg, secret),
+                fallback="Groq API check failed.",
+                secrets=(secret,),
+            )
+
+    return await run_cached_singleflight_probe(
+        rate_limit_state,
+        probe_name="groq_connectivity",
+        cache_attr="groq_probe_cache",
+        cache_key=cache_key,
+        cache_ttl=cache_ttl,
+        probe_fn=_execute,
+    )

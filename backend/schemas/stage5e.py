@@ -109,6 +109,9 @@ class InsightItemOut(BaseModel):
     historical_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
     confidence: Literal["high", "medium", "low"]
     facts: List[str] = Field(default_factory=list)
+    evidence_verified: bool = True
+    unverified_claims: List[str] = Field(default_factory=list)
+    unverified_claim_notice: Optional[str] = None
     ai_interpretation: str
     why_it_matters: str
     potential_business_implication: str
@@ -214,6 +217,8 @@ class ComparisonObservationOut(BaseModel):
 
     statement: str
     basis_type: Literal["fact", "ai_interpretation"]
+    evidence_verified: bool = True
+    evidence_status: Literal["verified", "unverified_claim"] = "verified"
     supporting_events: List[SupportingEventRef] = Field(default_factory=list)
 
 

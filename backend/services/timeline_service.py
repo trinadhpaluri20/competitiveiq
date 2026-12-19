@@ -6,7 +6,7 @@ from typing import Dict, List, Literal, Optional
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from ai_engine.hindsight_service import HindsightService, _slugify
+from ai_engine.hindsight_service import HindsightService
 from ai_engine.schemas import normalize_event_category
 from backend.config import get_settings
 from backend.models import Competitor, CompetitorEvent
@@ -25,8 +25,11 @@ from backend.services.intelligence_service import (
     event_model_to_schema,
 )
 from backend.services.stage5e_helpers import (
+    build_hindsight_tags,
+    build_hindsight_temporal_window,
     event_to_supporting_ref,
     recalled_to_memory_ref,
+    verify_memory_matches_scope,
 )
 
 
@@ -124,34 +127,53 @@ class TimelineService:
         if include_memory_context and rows:
             settings = get_settings()
             comp_names = sorted({comp_name for _ev, comp_name in rows})
-            tags = (
-                [f"competitor:{_slugify(comp_names[0])}"]
-                if len(comp_names) == 1
-                else None
-            )
+            tags = build_hindsight_tags(comp_names if competitor_id is not None else None)
+            tags_match: Literal["any", "any_strict"] = "any_strict" if tags else "any"
+            temporal_window = build_hindsight_temporal_window(norm_start, norm_end)
             recall_query = (
                 f"Historical developments for {', '.join(comp_names)} covering "
                 + "; ".join(ev.title for ev, _ in rows[:5])
             )
-            rec_outcome = await hindsight_service.recall_competitor_intelligence(
-                query=recall_query,
-                bank_id=settings.hindsight_bank_id,
-                tags=tags,
-                tags_match="any",
-                max_tokens=2048,
-                budget="low",
-            )
-            for item in rec_outcome.results:
+            rec_kwargs: Dict[str, object] = {
+                "query": recall_query,
+                "bank_id": settings.hindsight_bank_id,
+                "tags": tags,
+                "tags_match": tags_match,
+                "max_tokens": 2048,
+                "budget": "low",
+            }
+            if temporal_window is not None:
+                rec_kwargs["temporal_window"] = temporal_window
+            rec_outcome = await hindsight_service.recall_competitor_intelligence(**rec_kwargs)  # type: ignore[arg-type]
+
+            raw_results = list(rec_outcome.results or [])
+            allowed_comps = comp_names if competitor_id is not None else None
+            verified_results = [
+                item
+                for item in raw_results
+                if verify_memory_matches_scope(
+                    item,
+                    allowed_competitors=allowed_comps,
+                    start_date=norm_start,
+                    end_date=norm_end,
+                )
+            ]
+            for item in verified_results:
                 if item.document_id:
                     matched_by_doc.setdefault(item.document_id, []).append(
                         recalled_to_memory_ref(item, source_kind="recall")
                     )
+            recalled_cnt = (
+                int(rec_outcome.count or len(verified_results))
+                if len(verified_results) == len(raw_results)
+                else len(verified_results)
+            )
             hs_secret = getattr(hindsight_service, "_api_key", "") or ""
             telemetry = HindsightTelemetryOut(
                 bank_id=rec_outcome.bank_id,
                 recall_used=True,
                 recall_success=rec_outcome.success,
-                recalled_memories_count=rec_outcome.count,
+                recalled_memories_count=recalled_cnt,
                 recall_error=(
                     sanitize_public_error(
                         rec_outcome.error,

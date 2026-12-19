@@ -35,7 +35,10 @@ _MAX_INPUT_CHARS = 8000
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", flags=re.IGNORECASE)
 _DURATION_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", flags=re.IGNORECASE)
-_MESSAGE_RETRY_IN_RE = re.compile(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|m)", flags=re.IGNORECASE)
+_MESSAGE_RETRY_IN_RE = re.compile(
+    r"try again in\s+((?:\d+(?:\.\d+)?\s*(?:h|m|s|ms)\s*)+)",
+    flags=re.IGNORECASE,
+)
 
 _EXTRACTION_SYSTEM_PROMPT = """You are a rigorous competitive-intelligence extraction analyst.
 Extract structured intelligence strictly from the provided official announcement text.
@@ -141,7 +144,13 @@ def extract_rate_limit_hint(
     reset_tok = parse_groq_duration_seconds(norm.get("x-ratelimit-reset-tokens"))
 
     is_daily = False
-    if rem_req is not None and rem_req.strip() == "0":
+    lowered_msg = (error_message or "").lower()
+    if (
+        (rem_req is not None and rem_req.strip() == "0")
+        or "requests per day" in lowered_msg
+        or "(rpd)" in lowered_msg
+        or "daily quota" in lowered_msg
+    ):
         is_daily = True
         if retry_after is None and reset_req is not None:
             retry_after = reset_req
@@ -154,7 +163,8 @@ def extract_rate_limit_hint(
 
     msg_match = _MESSAGE_RETRY_IN_RE.search(error_message or "")
     if msg_match:
-        return parse_groq_duration_seconds(f"{msg_match.group(1)}{msg_match.group(2)}"), is_daily
+        compact_dur = "".join(msg_match.group(1).split())
+        return parse_groq_duration_seconds(compact_dur), is_daily
 
     return None, is_daily
 
@@ -327,6 +337,8 @@ class GroqService:
             else settings.groq_min_request_interval_seconds
         )
         self.rate_limiter = rate_limiter or GroqRateLimiter(min_interval_seconds=interval)
+        self._connectivity_task: Optional[asyncio.Task[Dict[str, Any]]] = None
+        self._connectivity_task_loop: Optional[asyncio.AbstractEventLoop] = None
 
     def _create_client(self) -> AsyncGroq:
         """Instantiate an async Groq client with SDK hidden retries disabled."""
@@ -345,35 +357,74 @@ class GroqService:
         jitter = random.uniform(0.0, min(5.0, base_wait * 0.25))
         return min(self.retry_max_seconds, base_wait + jitter)
 
-    async def check_connectivity(self) -> Dict[str, Any]:
-        """Run a lightweight JSON completion check against Groq API."""
+    async def _probe_models_catalog(self) -> Dict[str, Any]:
+        """Query the Groq /openai/v1/models endpoint without spending completion quota."""
         client = self._create_client()
         try:
-            response = await client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": 'Respond ONLY with valid JSON: {"status": "ok"}',
-                    },
-                    {
-                        "role": "user",
-                        "content": "Confirm API connectivity.",
-                    },
-                ],
-                response_format={"type": "json_object"},
-                temperature=0.0,
-                max_tokens=32,
+            try:
+                models_resp = await client.models.list()
+            except RateLimitError as rl_exc:
+                raw_msg = _scrub_secret(str(rl_exc), self._api_key)
+                resp_obj = getattr(rl_exc, "response", None)
+                headers = getattr(resp_obj, "headers", None) if resp_obj is not None else None
+                hint_seconds, is_daily = extract_rate_limit_hint(headers, raw_msg)
+                raise GroqRateLimitError(
+                    f"Groq models check rate-limited (429): {raw_msg}",
+                    retry_after_seconds=hint_seconds,
+                    is_daily_limit=is_daily,
+                ) from rl_exc
+            except (APIConnectionError, APITimeoutError, APIStatusError, GroqError) as exc:
+                raise GroqExtractionError(
+                    f"Groq models check failed: {_scrub_secret(str(exc), self._api_key)}"
+                ) from exc
+
+            entries = list(getattr(models_resp, "data", None) or [])
+            matched = next(
+                (item for item in entries if getattr(item, "id", None) == self.model),
+                None,
             )
-            content = response.choices[0].message.content or "{}"
-            parsed = json.loads(content)
+            model_active = (
+                matched is not None and getattr(matched, "active", True) is not False
+            )
+            if not model_active:
+                return {
+                    "ok": False,
+                    "model": self.model,
+                    "model_available": False,
+                    "available_models_count": len(entries),
+                    "detail": (
+                        f"Configured Groq model '{self.model}' is not available in the Groq models catalog."
+                    ),
+                }
             return {
-                "ok": parsed.get("status") == "ok",
-                "model": response.model,
-                "parsed": parsed,
+                "ok": True,
+                "model": self.model,
+                "model_available": True,
+                "available_models_count": len(entries),
+                "parsed": {"status": "ok", "model": self.model},
             }
         finally:
             await client.close()
+
+    async def check_connectivity(self) -> Dict[str, Any]:
+        """Run a quota-free, single-flight connectivity and model availability check."""
+        loop = asyncio.get_running_loop()
+        if (
+            self._connectivity_task is not None
+            and not self._connectivity_task.done()
+            and self._connectivity_task_loop is loop
+        ):
+            return await asyncio.shield(self._connectivity_task)
+
+        task = loop.create_task(self._probe_models_catalog())
+        self._connectivity_task = task
+        self._connectivity_task_loop = loop
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if self._connectivity_task is task and task.done():
+                self._connectivity_task = None
+                self._connectivity_task_loop = None
 
     async def _send_structured_completion(
         self,

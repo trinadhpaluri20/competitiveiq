@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.schemas.stage5e import InsightsAnalysisResponse, InsightsAnalyzeRequest
-from backend.security import require_admin_key, sanitize_public_error
+from backend.security import build_synthesis_error_http_exception, require_admin_key
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.insights_service import InsightsService, IntelligenceSynthesisError
 
@@ -85,10 +85,6 @@ async def analyze_insights(
         ) from exc
     except IntelligenceSynthesisError as exc:
         logger.warning("AI insights synthesis failed: %s", exc)
-        safe_msg = sanitize_public_error(
-            str(exc), fallback="AI insights synthesis temporarily unavailable."
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=safe_msg,
+        raise build_synthesis_error_http_exception(
+            exc, fallback="AI insights synthesis temporarily unavailable."
         ) from exc

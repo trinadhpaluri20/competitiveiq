@@ -25,7 +25,6 @@ from backend.schemas.stage5e import (
     SupportingEventRef,
 )
 from backend.services.competitor_service import CompetitorNotFoundError
-from backend.services.insights_service import IntelligenceSynthesisError
 from backend.services.intelligence_service import ensure_utc
 from backend.services.stage5e_helpers import (
     build_events_digest_text,
@@ -33,6 +32,7 @@ from backend.services.stage5e_helpers import (
     gather_hindsight_evidence,
     hydrate_supporting_events,
     query_scoped_events,
+    raise_synthesis_error_from_groq,
 )
 
 logger = logging.getLogger(__name__)
@@ -410,6 +410,8 @@ class ComparisonService:
             reflect_query=reflect_query,
             bank_id=settings.hindsight_bank_id,
             competitors_for_tags=[c.name for c in ordered_competitors],
+            start_date=norm_start,
+            end_date=norm_end,
             recall_max_tokens=2048,
             budget="low",
         )
@@ -470,7 +472,7 @@ class ComparisonService:
             )
         except GroqExtractionError as exc:
             logger.warning("Groq comparison synthesis failed: %s", exc)
-            raise IntelligenceSynthesisError(str(exc)) from exc
+            raise_synthesis_error_from_groq(exc)
 
         groq_dim_by_key = {d.dimension_key: d for d in groq_cmp.dimensions}
         final_dimensions: List[ComparisonDimensionOut] = []
@@ -507,20 +509,29 @@ class ComparisonService:
             raw_list: Sequence[_GroqObsItem],
             basis: Literal["fact", "ai_interpretation"],
         ) -> List[ComparisonObservationOut]:
-            return [
-                ComparisonObservationOut(
-                    statement=obs.statement.strip(),
-                    basis_type=basis,
-                    supporting_events=hydrate_supporting_events(
-                        obs.supporting_event_ids,
-                        events_by_id,
-                        fallback_events=event_rows,
-                        max_fallback=2,
-                    ),
+            hydrated: List[ComparisonObservationOut] = []
+            for obs in raw_list:
+                stmt = obs.statement.strip()
+                if not stmt:
+                    continue
+                supporting_refs = hydrate_supporting_events(
+                    obs.supporting_event_ids,
+                    events_by_id,
                 )
-                for obs in raw_list
-                if obs.statement.strip()
-            ]
+                is_verified = len(supporting_refs) > 0
+                resolved_basis: Literal["fact", "ai_interpretation"] = (
+                    basis if is_verified else "ai_interpretation"
+                )
+                hydrated.append(
+                    ComparisonObservationOut(
+                        statement=stmt,
+                        basis_type=resolved_basis,
+                        evidence_verified=is_verified,
+                        evidence_status="verified" if is_verified else "unverified_claim",
+                        supporting_events=supporting_refs,
+                    )
+                )
+            return hydrated
 
         status_val: Literal["completed", "partial_degraded"] = (
             "completed"
