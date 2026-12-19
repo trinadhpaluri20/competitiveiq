@@ -6,7 +6,11 @@ import {
   History,
   RefreshCw,
 } from "lucide-react";
-import { TimelineEventNode, TimelineFiltersBar } from "../components/timeline";
+import {
+  TimelineEventNode,
+  TimelineFiltersBar,
+  TimelinePatternsPanel,
+} from "../components/timeline";
 import {
   Badge,
   Button,
@@ -284,6 +288,13 @@ export function HistoricalTimelinePage() {
           setOffset(0);
         }}
         onClearFilters={handleClearFilters}
+      />
+
+      <TimelinePatternsPanel
+        competitorId={competitorId}
+        startDate={startDate}
+        endDate={endDate}
+        refreshTick={refreshTick}
       />
 
       {timelineData.hindsight ? (

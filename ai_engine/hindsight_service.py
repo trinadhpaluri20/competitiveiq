@@ -432,21 +432,25 @@ class HindsightService:
         budget: str = "mid",
         include_entities: bool = True,
         include_source_facts: bool = True,
+        temporal_window: Optional[Dict[str, Any]] = None,
     ) -> RecallResponse:
         """Retrieve relevant historical memories using Hindsight TEMPR arecall."""
         target_bank = bank_id or self.default_bank_id
         client = self._create_client()
         try:
-            return await client.arecall(
-                bank_id=target_bank,
-                query=query,
-                tags=tags,
-                tags_match=tags_match,
-                max_tokens=max_tokens,
-                budget=budget,
-                include_entities=include_entities,
-                include_source_facts=include_source_facts,
-            )
+            call_kwargs: Dict[str, Any] = {
+                "bank_id": target_bank,
+                "query": query,
+                "tags": tags,
+                "tags_match": tags_match,
+                "max_tokens": max_tokens,
+                "budget": budget,
+                "include_entities": include_entities,
+                "include_source_facts": include_source_facts,
+            }
+            if temporal_window is not None:
+                call_kwargs["temporal_window"] = temporal_window
+            return await client.arecall(**call_kwargs)
         finally:
             await client.aclose()
 
@@ -458,18 +462,22 @@ class HindsightService:
         tags_match: Literal["any", "all", "any_strict", "all_strict", "exact"] = "any",
         max_tokens: int = 4096,
         budget: str = "mid",
+        temporal_window: Optional[Dict[str, Any]] = None,
     ) -> MemoryRecallOutcome:
         """Recall stored competitive intelligence safely with structured error handling."""
         target_bank = bank_id or self.default_bank_id
         try:
-            response = await self.recall_memories(
-                query=query,
-                bank_id=target_bank,
-                tags=tags,
-                tags_match=tags_match,
-                max_tokens=max_tokens,
-                budget=budget,
-            )
+            call_kwargs: Dict[str, Any] = {
+                "query": query,
+                "bank_id": target_bank,
+                "tags": tags,
+                "tags_match": tags_match,
+                "max_tokens": max_tokens,
+                "budget": budget,
+            }
+            if temporal_window is not None:
+                call_kwargs["temporal_window"] = temporal_window
+            response = await self.recall_memories(**call_kwargs)
             items: List[RecalledMemoryItem] = []
             for entry in getattr(response, "results", None) or []:
                 occ = getattr(entry, "occurred_start", None)

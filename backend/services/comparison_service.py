@@ -25,14 +25,19 @@ from backend.schemas.stage5e import (
     SupportingEventRef,
 )
 from backend.services.competitor_service import CompetitorNotFoundError
-from backend.services.insights_service import IntelligenceSynthesisError
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_all_competitors,
+    load_content_lengths,
+)
 from backend.services.stage5e_helpers import (
     build_events_digest_text,
     event_to_supporting_ref,
     gather_hindsight_evidence,
     hydrate_supporting_events,
     query_scoped_events,
+    raise_synthesis_error_from_groq,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +58,7 @@ class _GroqObsItem(BaseModel):
 
 class _GroqComparisonPayload(BaseModel):
     overview_facts: List[str] = Field(default_factory=list)
+    overview_fact_event_ids: List[int] = Field(default_factory=list)
     overview_interpretation: str = Field(..., min_length=1)
     dimensions: List[_GroqDimSynthesis] = Field(default_factory=list)
     historical_developments: List[_GroqObsItem] = Field(default_factory=list)
@@ -65,6 +71,7 @@ _COMPARISON_JSON_SCHEMA = {
     "type": "object",
     "properties": {
         "overview_facts": {"type": "array", "items": {"type": "string"}},
+        "overview_fact_event_ids": {"type": "array", "items": {"type": "integer"}},
         "overview_interpretation": {"type": "string"},
         "historical_developments": {
             "type": "array",
@@ -130,6 +137,7 @@ _COMPARISON_JSON_SCHEMA = {
     },
     "required": [
         "overview_facts",
+        "overview_fact_event_ids",
         "overview_interpretation",
         "historical_developments",
         "key_similarities",
@@ -141,11 +149,11 @@ _COMPARISON_JSON_SCHEMA = {
 }
 
 _COMPARISON_SYSTEM_PROMPT = """You are an objective enterprise competitive-intelligence analyst comparing selected companies.
-You are given verified events from MySQL (with real `event_id` integers), pre-computed dimension counts, and longitudinal patterns from Hindsight Cloud.
+You are given verified events from MySQL (with real `event_id` integers), pre-computed dimension counts, deterministic historical pattern summaries, and longitudinal patterns from Hindsight Cloud.
 
 Strict rules:
 1. NEVER invent pricing changes, revenue, market share, arbitrary scores/rankings, or unverified product claims. Benchmark or evaluation token costs are NOT product pricing changes.
-2. Provide 2 short factual bullets (<= 18 words each) in `overview_facts` and 1 crisp sentence (<= 25 words) in `overview_interpretation`.
+2. Provide 2 short factual bullets (<= 18 words each) in `overview_facts`, cite their real `event_id` integers in `overview_fact_event_ids`, and write 1 crisp sentence (<= 25 words) in `overview_interpretation`.
 3. You MUST populate `historical_developments`, `key_similarities`, `important_differences`, and `strategic_implications` with 2 concise items each (1 sentence <= 18 words per item), citing ONLY real `event_id` integers from the input. Do not return empty arrays when events exist.
 4. For `dimensions`, ONLY include the active dimensions listed in `ACTIVE DIMENSIONS TO SUMMARIZE` (omit zero-evidence dimensions; backend handles them automatically). Keep `factual_summary` and `ai_interpretation` to 1 crisp sentence (<= 15 words each).
 5. Output valid JSON cleanly within budget."""
@@ -410,6 +418,8 @@ class ComparisonService:
             reflect_query=reflect_query,
             bank_id=settings.hindsight_bank_id,
             competitors_for_tags=[c.name for c in ordered_competitors],
+            start_date=norm_start,
+            end_date=norm_end,
             recall_max_tokens=2048,
             budget="low",
         )
@@ -436,7 +446,20 @@ class ComparisonService:
             if dim_evidence_flags[dim_key]
         ]
 
-        events_digest = build_events_digest_text(event_rows, max_events=24, max_chars=7000)
+        all_comps_for_patterns = load_all_competitors(db)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in event_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            event_rows,
+            all_competitors=all_comps_for_patterns,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1400,
+        )
+
+        events_digest = build_events_digest_text(event_rows, max_events=24, max_chars=6200)
         reflect_block = (
             telemetry.reflect_summary[:1400]
             if telemetry.reflect_summary
@@ -453,6 +476,7 @@ class ComparisonService:
             f"=== ACTIVE DIMENSIONS TO SUMMARIZE (ONLY THESE) ===\n"
             + ("\n".join(active_dims) if active_dims else "None")
             + "\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n{events_digest}\n\n"
             f"=== HINDSIGHT REFLECT SYNTHESIS (based_on={telemetry.reflect_based_on_count}) ===\n{reflect_block}\n\n"
             f"=== HINDSIGHT RECALL EXCERPTS ===\n{recall_lines}"
@@ -470,7 +494,7 @@ class ComparisonService:
             )
         except GroqExtractionError as exc:
             logger.warning("Groq comparison synthesis failed: %s", exc)
-            raise IntelligenceSynthesisError(str(exc)) from exc
+            raise_synthesis_error_from_groq(exc)
 
         groq_dim_by_key = {d.dimension_key: d for d in groq_cmp.dimensions}
         final_dimensions: List[ComparisonDimensionOut] = []
@@ -507,20 +531,48 @@ class ComparisonService:
             raw_list: Sequence[_GroqObsItem],
             basis: Literal["fact", "ai_interpretation"],
         ) -> List[ComparisonObservationOut]:
-            return [
-                ComparisonObservationOut(
-                    statement=obs.statement.strip(),
-                    basis_type=basis,
-                    supporting_events=hydrate_supporting_events(
-                        obs.supporting_event_ids,
-                        events_by_id,
-                        fallback_events=event_rows,
-                        max_fallback=2,
-                    ),
+            hydrated: List[ComparisonObservationOut] = []
+            for obs in raw_list:
+                stmt = obs.statement.strip()
+                if not stmt:
+                    continue
+                supporting_refs = hydrate_supporting_events(
+                    obs.supporting_event_ids,
+                    events_by_id,
                 )
-                for obs in raw_list
-                if obs.statement.strip()
-            ]
+                is_verified = len(supporting_refs) > 0
+                resolved_basis: Literal["fact", "ai_interpretation"] = (
+                    basis if is_verified else "ai_interpretation"
+                )
+                hydrated.append(
+                    ComparisonObservationOut(
+                        statement=stmt,
+                        basis_type=resolved_basis,
+                        evidence_verified=is_verified,
+                        evidence_status="verified" if is_verified else "unverified_claim",
+                        supporting_events=supporting_refs,
+                    )
+                )
+            return hydrated
+
+        # Citation-gate overview_facts strictly (never present uncited AI prose as verified facts)
+        raw_overview_facts = [f.strip() for f in groq_cmp.overview_facts if f.strip()]
+        overview_refs = hydrate_supporting_events(
+            groq_cmp.overview_fact_event_ids,
+            events_by_id,
+        )
+        if overview_refs:
+            verified_overview_facts = raw_overview_facts
+            overview_unverified: List[str] = []
+            overview_verified = True
+        else:
+            verified_overview_facts = []
+            overview_unverified = raw_overview_facts
+            overview_verified = len(raw_overview_facts) == 0
+            if raw_overview_facts:
+                warnings.append(
+                    "Overview summary bullets lacked valid cited event IDs and are separated as unverified AI claims."
+                )
 
         status_val: Literal["completed", "partial_degraded"] = (
             "completed"
@@ -535,7 +587,10 @@ class ComparisonService:
             start_date=norm_start,
             end_date=norm_end,
             competitors=comp_summaries,
-            overview_facts=[f.strip() for f in groq_cmp.overview_facts if f.strip()],
+            overview_facts=verified_overview_facts,
+            overview_facts_verified=overview_verified,
+            overview_unverified_claims=overview_unverified,
+            overview_fact_supporting_events=overview_refs,
             overview_interpretation=groq_cmp.overview_interpretation.strip(),
             dimensions=final_dimensions,
             historical_developments=_hydrate_obs(

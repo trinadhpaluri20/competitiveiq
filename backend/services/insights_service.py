@@ -24,20 +24,25 @@ from backend.schemas.stage5e import (
 )
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_all_competitors,
+    load_content_lengths,
+)
 from backend.services.stage5e_helpers import (
+    IntelligenceSynthesisError,
     build_events_digest_text,
     gather_hindsight_evidence,
     hydrate_supporting_events,
     query_scoped_events,
+    raise_synthesis_error_from_groq,
 )
 
 logger = logging.getLogger(__name__)
 
 INSIGHTS_REPORT_TYPE = "ai_insights_snapshot"
-
-
-class IntelligenceSynthesisError(RuntimeError):
-    """Raised when Groq synthesis fails and cannot produce a grounded response."""
+INSIGHTS_SCOPED_REPORT_TYPE = "ai_insights_scoped_snapshot"
+INSIGHTS_ALL_SNAPSHOT_TYPES = (INSIGHTS_REPORT_TYPE, INSIGHTS_SCOPED_REPORT_TYPE)
 
 
 def _normalize_insight_category(raw: str) -> InsightCategory:
@@ -189,19 +194,81 @@ class InsightsService:
         )
 
     @staticmethod
-    def _persist_snapshot(db: Session, snapshot: InsightsAnalysisResponse) -> None:
-        """Persist generated insights JSON in existing `reports` table without altering schema."""
+    def _is_global_scope(
+        competitor_id: Optional[int],
+        start_date: Optional[datetime],
+        end_date: Optional[datetime],
+        focus_query: Optional[str] = None,
+    ) -> bool:
+        return (
+            competitor_id is None
+            and start_date is None
+            and end_date is None
+            and not (focus_query and focus_query.strip())
+        )
+
+    @staticmethod
+    def _build_scope_key(
+        competitor_id: Optional[int],
+        start_date: Optional[datetime],
+        end_date: Optional[datetime],
+        focus_query: Optional[str] = None,
+    ) -> str:
+        if InsightsService._is_global_scope(competitor_id, start_date, end_date, focus_query):
+            return "global"
+        norm_s = ensure_utc(start_date)
+        norm_e = ensure_utc(end_date)
+        parts = [
+            f"comp={competitor_id if competitor_id is not None else 'all'}",
+            f"start={norm_s.isoformat() if norm_s else 'none'}",
+            f"end={norm_e.isoformat() if norm_e else 'none'}",
+        ]
+        if focus_query and focus_query.strip():
+            parts.append(f"focus={' '.join(focus_query.strip().lower().split())[:80]}")
+        return "|".join(parts)
+
+    @staticmethod
+    def _persist_snapshot(
+        db: Session,
+        snapshot: InsightsAnalysisResponse,
+        *,
+        focus_query: Optional[str] = None,
+    ) -> None:
+        """Persist generated insights JSON safely, separating global vs scoped snapshots."""
         payload_json = snapshot.model_dump_json()
         now = snapshot.generated_at or datetime.now(timezone.utc)
+        is_global = InsightsService._is_global_scope(
+            snapshot.scope_competitor_id,
+            snapshot.scope_start_date,
+            snapshot.scope_end_date,
+            focus_query,
+        )
+        scope_key = InsightsService._build_scope_key(
+            snapshot.scope_competitor_id,
+            snapshot.scope_start_date,
+            snapshot.scope_end_date,
+            focus_query,
+        )
+        report_type = INSIGHTS_REPORT_TYPE if is_global else INSIGHTS_SCOPED_REPORT_TYPE
         row = Report(
             competitor_id=snapshot.scope_competitor_id,
             title=f"AI Insights Synthesis ({snapshot.total} insights)",
-            report_type=INSIGHTS_REPORT_TYPE,
+            report_type=report_type,
             summary=(snapshot.executive_summary or "Evidence-grounded AI strategic insights.")[:1000],
             content=payload_json,
             hindsight_bank_id=snapshot.hindsight.bank_id,
             based_on_count=snapshot.hindsight.reflect_based_on_count or snapshot.total_events_analyzed,
             metadata_json={
+                "scope_type": "global" if is_global else "scoped",
+                "scope_key": scope_key,
+                "scope_competitor_id": snapshot.scope_competitor_id,
+                "scope_start_date": (
+                    snapshot.scope_start_date.isoformat() if snapshot.scope_start_date else None
+                ),
+                "scope_end_date": (
+                    snapshot.scope_end_date.isoformat() if snapshot.scope_end_date else None
+                ),
+                "scope_focus_query": focus_query.strip() if focus_query and focus_query.strip() else None,
                 "total_insights": snapshot.total,
                 "total_events_analyzed": snapshot.total_events_analyzed,
                 "status": snapshot.status,
@@ -212,14 +279,8 @@ class InsightsService:
         db.commit()
 
     @staticmethod
-    def _load_latest_snapshot(db: Session) -> Optional[InsightsAnalysisResponse]:
-        row = db.scalar(
-            select(Report)
-            .where(Report.report_type == INSIGHTS_REPORT_TYPE)
-            .order_by(desc(Report.created_at), desc(Report.id))
-            .limit(1)
-        )
-        if row is None or not row.content:
+    def _parse_snapshot_row(row: Report) -> Optional[InsightsAnalysisResponse]:
+        if not row.content:
             return None
         try:
             data = json.loads(row.content)
@@ -227,6 +288,96 @@ class InsightsService:
         except Exception as exc:
             logger.warning("Failed to parse persisted insights snapshot id=%s: %s", row.id, exc)
             return None
+
+    @staticmethod
+    def _normalize_focus_query(focus_query: Optional[str]) -> Optional[str]:
+        cleaned = " ".join((focus_query or "").strip().lower().split())
+        return cleaned or None
+
+    @staticmethod
+    def _load_latest_snapshot(
+        db: Session,
+        *,
+        competitor_id: Optional[int] = None,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        focus_query: Optional[str] = None,
+    ) -> Optional[InsightsAnalysisResponse]:
+        """Load latest global snapshot or a newer dedicated snapshot matching exact scope and focus."""
+        global_rows = list(
+            db.scalars(
+                select(Report)
+                .where(
+                    Report.report_type == INSIGHTS_REPORT_TYPE,
+                    Report.competitor_id.is_(None),
+                )
+                .order_by(desc(Report.created_at), desc(Report.id))
+                .limit(25)
+            ).all()
+        )
+        global_row: Optional[Report] = None
+        global_snap: Optional[InsightsAnalysisResponse] = None
+        for cand_row in global_rows:
+            meta = cand_row.metadata_json or {}
+            if meta.get("scope_type") == "scoped":
+                continue
+            parsed = InsightsService._parse_snapshot_row(cand_row)
+            if parsed is None:
+                continue
+            # Guard against pre-6B legacy rows that stored scoped filters under INSIGHTS_REPORT_TYPE
+            if (
+                parsed.scope_competitor_id is None
+                and parsed.scope_start_date is None
+                and parsed.scope_end_date is None
+                and not InsightsService._normalize_focus_query(meta.get("scope_focus_query"))
+            ):
+                global_row = cand_row
+                global_snap = parsed
+                break
+
+        norm_start = ensure_utc(start_date)
+        norm_end = ensure_utc(end_date)
+        norm_focus = InsightsService._normalize_focus_query(focus_query)
+        if (
+            competitor_id is not None
+            or norm_start is not None
+            or norm_end is not None
+            or norm_focus is not None
+        ):
+            scoped_stmt = (
+                select(Report)
+                .where(Report.report_type.in_(INSIGHTS_ALL_SNAPSHOT_TYPES))
+                .order_by(desc(Report.created_at), desc(Report.id))
+                .limit(50)
+            )
+            if competitor_id is not None:
+                scoped_stmt = scoped_stmt.where(Report.competitor_id == competitor_id)
+            else:
+                scoped_stmt = scoped_stmt.where(Report.competitor_id.is_(None))
+
+            for sc_row in db.scalars(scoped_stmt).all():
+                sc_meta = sc_row.metadata_json or {}
+                sc_focus = InsightsService._normalize_focus_query(sc_meta.get("scope_focus_query"))
+                if sc_focus != norm_focus:
+                    continue
+                sc_snap = InsightsService._parse_snapshot_row(sc_row)
+                if sc_snap is None:
+                    continue
+                sc_comp = sc_snap.scope_competitor_id
+                sc_start = ensure_utc(sc_snap.scope_start_date)
+                sc_end = ensure_utc(sc_snap.scope_end_date)
+                if sc_comp == competitor_id and sc_start == norm_start and sc_end == norm_end:
+                    if global_row is None or (
+                        ensure_utc(sc_row.created_at),
+                        sc_row.id,
+                    ) >= (
+                        ensure_utc(global_row.created_at),
+                        global_row.id,
+                    ):
+                        return sc_snap
+                    break
+
+        return global_snap
 
     @staticmethod
     def get_insights(
@@ -238,6 +389,7 @@ class InsightsService:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         search: Optional[str] = None,
+        focus_query: Optional[str] = None,
     ) -> InsightsAnalysisResponse:
         """Return persisted insights filtered server-side without triggering new AI calls."""
         norm_start = ensure_utc(start_date)
@@ -261,7 +413,13 @@ class InsightsService:
 
         available_events = int(db.scalar(select(func.count(CompetitorEvent.id))) or 0)
         settings = get_settings()
-        snapshot = InsightsService._load_latest_snapshot(db)
+        snapshot = InsightsService._load_latest_snapshot(
+            db,
+            competitor_id=competitor_id,
+            start_date=norm_start,
+            end_date=norm_end,
+            focus_query=focus_query,
+        )
         if snapshot is None:
             return InsightsService._build_empty_response(
                 has_analysis=False,
@@ -291,15 +449,23 @@ class InsightsService:
                     for ev in ins.supporting_events
                     if (ev.published_at or ev.collected_at) is not None
                 ]
-                if ev_dates:
-                    matches_window = any(
-                        (norm_start is None or dt >= norm_start)
-                        and (norm_end is None or dt <= norm_end)
-                        for dt in ev_dates
+                if not ev_dates:
+                    ev_dates = [
+                        ensure_utc(dt)
+                        for dt in (ins.earliest_event_date, ins.latest_event_date)
                         if dt is not None
-                    )
-                    if not matches_window:
-                        continue
+                    ]
+                if not ev_dates:
+                    # Exclude insights with no verifiable evidence timestamps under active date filters.
+                    continue
+                matches_window = any(
+                    (norm_start is None or dt >= norm_start)
+                    and (norm_end is None or dt <= norm_end)
+                    for dt in ev_dates
+                    if dt is not None
+                )
+                if not matches_window:
+                    continue
             if query:
                 haystack = " ".join(
                     [
@@ -396,6 +562,8 @@ class InsightsService:
             reflect_query=reflect_query,
             bank_id=settings.hindsight_bank_id,
             competitors_for_tags=competitors_present,
+            start_date=norm_start,
+            end_date=norm_end,
             recall_max_tokens=2048,
             budget="low",
         )
@@ -406,7 +574,29 @@ class InsightsService:
         if not telemetry.reflect_success and telemetry.reflect_error:
             warnings.append(f"Hindsight Reflect unavailable: {telemetry.reflect_error}")
 
-        events_digest = build_events_digest_text(event_rows, max_events=24, max_chars=7500)
+        # Compute deterministic historical pattern digest over a wider DB window so older
+        # recurring strategies remain visible even after total events exceed the 24-event cap.
+        pattern_rows = query_scoped_events(
+            db,
+            competitor_ids=scoped_ids,
+            start_date=norm_start,
+            end_date=norm_end,
+            limit=250,
+        )
+        all_comps_for_patterns = load_all_competitors(db)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in pattern_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            pattern_rows,
+            all_competitors=all_comps_for_patterns,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1400,
+        )
+
+        events_digest = build_events_digest_text(event_rows, max_events=24, max_chars=6800)
         reflect_block = (
             telemetry.reflect_summary[:1800]
             if telemetry.reflect_summary
@@ -421,6 +611,7 @@ class InsightsService:
             f"Competitors in scope: {', '.join(competitors_present)}\n"
             f"Total MySQL events in scope: {len(event_rows)}\n"
             f"{f'Analyst focus: {focus_query.strip()}' if focus_query and focus_query.strip() else ''}\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n{events_digest}\n\n"
             f"=== HINDSIGHT REFLECT LONGITUDINAL SYNTHESIS (based_on={telemetry.reflect_based_on_count} memories) ===\n{reflect_block}\n\n"
             f"=== HINDSIGHT RECALL MEMORY EXCERPTS ===\n{recall_lines}"
@@ -438,26 +629,28 @@ class InsightsService:
             )
         except GroqExtractionError as exc:
             logger.warning("Groq AI insights synthesis failed: %s", exc)
-            raise IntelligenceSynthesisError(str(exc)) from exc
+            raise_synthesis_error_from_groq(exc)
 
+        name_to_comp = {c.name.lower(): c for _e, c in event_rows}
         hydrated_insights: List[InsightItemOut] = []
         for idx, raw_ins in enumerate(groq_payload.insights, start=1):
             norm_cat = _normalize_insight_category(raw_ins.category)
-            # Only hydrate event IDs that actually exist in the queried DB scope
+            # Only hydrate event IDs explicitly cited in the DB scope (zero silent fallback)
             supporting_refs: List[SupportingEventRef] = hydrate_supporting_events(
                 raw_ins.supporting_event_ids,
                 events_by_id,
-                fallback_events=event_rows,
-                max_fallback=2,
             )
 
             rel_comp_ids = sorted({ev.competitor_id for ev in supporting_refs})
             rel_comp_names = sorted({ev.competitor_name for ev in supporting_refs})
             if not rel_comp_names and raw_ins.related_competitors:
-                valid_names = {c.name.lower(): c.name for _e, c in event_rows}
-                rel_comp_names = [
-                    valid_names[n.lower()] for n in raw_ins.related_competitors if n.lower() in valid_names
+                matched_comps = [
+                    name_to_comp[n.lower()]
+                    for n in raw_ins.related_competitors
+                    if n.lower() in name_to_comp
                 ]
+                rel_comp_names = sorted({c.name for c in matched_comps})
+                rel_comp_ids = sorted({c.id for c in matched_comps})
 
             linked_memories: List[HistoricalMemoryRef] = []
             seen_mem_ids: set[str] = set()
@@ -468,7 +661,7 @@ class InsightsService:
                         seen_mem_ids.add(key)
                         linked_memories.append(mem)
 
-            if not linked_memories and memories:
+            if not linked_memories and memories and rel_comp_names:
                 comp_lower = {c.lower() for c in rel_comp_names}
                 for mem in memories:
                     if mem.competitor and mem.competitor.lower() in comp_lower:
@@ -487,6 +680,20 @@ class InsightsService:
             earliest_dt = min(ev_dates) if ev_dates else None
             latest_dt = max(ev_dates) if ev_dates else None
 
+            raw_facts_clean = [f.strip() for f in raw_ins.facts if f.strip()]
+            has_verified_evidence = len(supporting_refs) > 0
+            if has_verified_evidence:
+                verified_facts_out = raw_facts_clean
+                unverified_claims_out: List[str] = []
+                unverified_notice: Optional[str] = None
+            else:
+                verified_facts_out = []
+                unverified_claims_out = raw_facts_clean
+                unverified_notice = (
+                    "No supporting MySQL events were cited for this insight; "
+                    "statements are separated as unverified AI claims."
+                )
+
             hydrated_insights.append(
                 InsightItemOut(
                     insight_id=f"ins-{idx}-{norm_cat}",
@@ -498,7 +705,10 @@ class InsightsService:
                     supporting_events=supporting_refs,
                     historical_memories=linked_memories[:5],
                     confidence=raw_ins.confidence,
-                    facts=[f.strip() for f in raw_ins.facts if f.strip()],
+                    facts=verified_facts_out,
+                    evidence_verified=has_verified_evidence,
+                    unverified_claims=unverified_claims_out,
+                    unverified_claim_notice=unverified_notice,
                     ai_interpretation=raw_ins.ai_interpretation.strip(),
                     why_it_matters=raw_ins.why_it_matters.strip(),
                     potential_business_implication=raw_ins.potential_business_implication.strip(),
@@ -528,6 +738,6 @@ class InsightsService:
             warnings=warnings,
         )
 
-        # Persist scoped snapshot cleanly in reports table (only update unfiltered/general or latest runs)
-        self._persist_snapshot(db, result)
+        # Persist snapshot cleanly with explicit global vs scoped separation
+        self._persist_snapshot(db, result, focus_query=focus_query)
         return result

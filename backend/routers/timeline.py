@@ -8,7 +8,11 @@ from sqlalchemy.orm import Session
 
 from ai_engine.hindsight_service import HindsightService
 from backend.database import get_db
-from backend.schemas.stage5e import TimelineEventConnectionsResponse, TimelineResponse
+from backend.schemas.stage5e import (
+    TimelineEventConnectionsResponse,
+    TimelinePatternsResponse,
+    TimelineResponse,
+)
 from backend.security import rate_limit_hindsight_read
 from backend.services.timeline_service import EventNotFoundError, TimelineService
 
@@ -65,6 +69,44 @@ async def get_historical_timeline(
 
 
 @router.get(
+    "/patterns",
+    response_model=TimelinePatternsResponse,
+    summary="Detect deterministic historical patterns, repeated strategies, behavioural changes, and emerging trends",
+)
+async def get_historical_patterns(
+    request: Request,
+    competitor_id: Optional[int] = Query(default=None, ge=1),
+    start_date: Optional[datetime] = Query(default=None),
+    end_date: Optional[datetime] = Query(default=None),
+    window_days: int = Query(default=14, ge=7, le=180),
+    min_occurrences: int = Query(default=2, ge=2, le=20),
+    include_duplicates: bool = Query(default=False),
+    include_memory_context: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    hindsight_service: HindsightService = Depends(get_timeline_hindsight_service),
+) -> TimelinePatternsResponse:
+    """Run deterministic Stage 6C pattern detection with zero Groq calls and optional scoped Recall."""
+    if include_memory_context:
+        rate_limit_hindsight_read(request)
+    try:
+        return await TimelineService.get_patterns(
+            db,
+            hindsight_service if include_memory_context else None,
+            competitor_id=competitor_id,
+            start_date=start_date,
+            end_date=end_date,
+            window_days=window_days,
+            min_occurrences=min_occurrences,
+            include_duplicates=include_duplicates,
+            include_memory_context=include_memory_context,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
+@router.get(
     "/events/{event_id}/connections",
     response_model=TimelineEventConnectionsResponse,
     dependencies=[Depends(rate_limit_hindsight_read)],
@@ -72,15 +114,17 @@ async def get_historical_timeline(
 )
 async def get_timeline_event_connections(
     event_id: int,
+    scope: Literal["all", "same_competitor"] = Query(default="all"),
     db: Session = Depends(get_db),
     hindsight_service: HindsightService = Depends(get_timeline_hindsight_service),
 ) -> TimelineEventConnectionsResponse:
-    """Query Hindsight Recall for historical memory context related to one stored event."""
+    """Query deterministic links and scoped Hindsight Recall for one stored event."""
     try:
         return await TimelineService.get_event_connections(
             db,
             hindsight_service,
             event_id=event_id,
+            scope=scope,
         )
     except EventNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

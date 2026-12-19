@@ -2,10 +2,9 @@
 
 import json
 import logging
-import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Any, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -23,7 +22,12 @@ from backend.schemas.stage5f import (
     SettingsResponse,
     SettingsUpdateRequest,
 )
-from backend.security import AppRateLimitState, sanitize_public_error
+from backend.security import (
+    AppRateLimitState,
+    run_cached_groq_probe,
+    run_cached_singleflight_probe,
+    sanitize_public_error,
+)
 from backend.services.intelligence_service import ensure_utc
 from backend.services.monitoring_service import MonitoringService
 from backend.services.scheduler_service import MONITORING_JOB_ID, MonitoringSchedulerService
@@ -167,44 +171,14 @@ class AppSettingsService:
                 groq_status = "ok"
                 groq_detail = f"Configured (model={env_settings.groq_model})."
             else:
-                cached_groq: Optional[Tuple[str, str]] = None
-                if rate_limit_state is not None and cache_ttl > 0:
-                    now_m = time.monotonic()
-                    with rate_limit_state.provider_probe_lock:
-                        g_entry = rate_limit_state.groq_probe_cache
-                        if (
-                            g_entry is not None
-                            and (now_m - g_entry[0]) < cache_ttl
-                            and g_entry[1] == groq_cache_key
-                        ):
-                            cached_groq = g_entry[2]
-
-                if cached_groq is not None:
-                    groq_status, groq_detail = cached_groq
-                else:
-                    g_svc = groq_service or GroqService()
-                    try:
-                        res = await g_svc.check_connectivity()
-                        if res.get("ok"):
-                            groq_status = "ok"
-                            groq_detail = f"Connected to Groq API (model={res.get('model')})."
-                        else:
-                            groq_status = "error"
-                            groq_detail = "Groq API returned unexpected status."
-                    except Exception as exc:
-                        groq_status = "error"
-                        groq_detail = sanitize_public_error(
-                            _scrub_groq_secret(str(exc), g_svc._api_key),
-                            fallback="Groq API check failed.",
-                            secrets=(g_svc._api_key,),
-                        )
-                    if rate_limit_state is not None and cache_ttl > 0:
-                        with rate_limit_state.provider_probe_lock:
-                            rate_limit_state.groq_probe_cache = (
-                                time.monotonic(),
-                                groq_cache_key,
-                                (groq_status, groq_detail),
-                            )
+                g_svc = groq_service or GroqService()
+                groq_status, groq_detail = await run_cached_groq_probe(
+                    rate_limit_state,
+                    groq_service=g_svc,
+                    cache_ttl=cache_ttl,
+                    cache_key=groq_cache_key,
+                    scrub_secret_fn=_scrub_groq_secret,
+                )
 
         # Hindsight Cloud inventory vs MySQL retention provenance
         hs_secret = env_settings.hindsight_api_key.get_secret_value()
@@ -256,29 +230,16 @@ class AppSettingsService:
                 detail="HINDSIGHT_API_KEY is missing or placeholder.",
             )
         else:
-            cached_inv: Optional[dict] = None
-            if rate_limit_state is not None and cache_ttl > 0:
-                now_m = time.monotonic()
-                with rate_limit_state.provider_probe_lock:
-                    h_entry = rate_limit_state.hindsight_inventory_cache
-                    if (
-                        h_entry is not None
-                        and (now_m - h_entry[0]) < cache_ttl
-                        and h_entry[1] == hindsight_cache_key
-                    ):
-                        cached_inv = h_entry[2]
-
-            if cached_inv is not None:
-                inv = cached_inv
-            else:
-                inv = await hs_svc.get_bank_inventory(bank_id=env_settings.hindsight_bank_id)
-                if rate_limit_state is not None and cache_ttl > 0:
-                    with rate_limit_state.provider_probe_lock:
-                        rate_limit_state.hindsight_inventory_cache = (
-                            time.monotonic(),
-                            hindsight_cache_key,
-                            inv,
-                        )
+            inv = await run_cached_singleflight_probe(
+                rate_limit_state,
+                probe_name="hindsight_inventory",
+                cache_attr="hindsight_inventory_cache",
+                cache_key=hindsight_cache_key,
+                cache_ttl=cache_ttl,
+                probe_fn=lambda: hs_svc.get_bank_inventory(
+                    bank_id=env_settings.hindsight_bank_id
+                ),
+            )
             hs_connected = bool(inv.get("connected"))
             hs_err = inv.get("error")
             hs_detail = (

@@ -466,9 +466,11 @@ export const api = {
   compareCompetitors: (payload) =>
     apiClient.post("/api/comparison", payload, { timeout: 120000 }).then((r) => r.data),
 
-  // Stage 5E: Historical Timeline (Public Read-Only)
+  // Stage 5E / 6C: Historical Timeline & Deterministic Patterns (Public Read-Only)
   getTimeline: (params = {}) =>
     apiClient.get("/api/timeline", { params }).then((r) => r.data),
+  getTimelinePatterns: (params = {}) =>
+    apiClient.get("/api/timeline/patterns", { params, timeout: 60000 }).then((r) => r.data),
   getTimelineEventConnections: (eventId) =>
     apiClient
       .get(`/api/timeline/events/${eventId}/connections`, { timeout: 60000 })

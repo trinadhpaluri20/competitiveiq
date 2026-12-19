@@ -65,6 +65,7 @@ class HistoricalMemoryRef(BaseModel):
     occurred_start: Optional[str] = None
     text: str
     source_kind: Literal["recall", "reflect"] = "recall"
+    scope: Optional[Literal["same_competitor", "cross_competitor"]] = None
 
 
 class HindsightTelemetryOut(BaseModel):
@@ -109,6 +110,9 @@ class InsightItemOut(BaseModel):
     historical_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
     confidence: Literal["high", "medium", "low"]
     facts: List[str] = Field(default_factory=list)
+    evidence_verified: bool = True
+    unverified_claims: List[str] = Field(default_factory=list)
+    unverified_claim_notice: Optional[str] = None
     ai_interpretation: str
     why_it_matters: str
     potential_business_implication: str
@@ -214,6 +218,8 @@ class ComparisonObservationOut(BaseModel):
 
     statement: str
     basis_type: Literal["fact", "ai_interpretation"]
+    evidence_verified: bool = True
+    evidence_status: Literal["verified", "unverified_claim"] = "verified"
     supporting_events: List[SupportingEventRef] = Field(default_factory=list)
 
 
@@ -227,6 +233,9 @@ class ComparisonResponse(BaseModel):
     end_date: Optional[datetime] = None
     competitors: List[CompetitorComparisonSummaryOut] = Field(default_factory=list)
     overview_facts: List[str] = Field(default_factory=list)
+    overview_facts_verified: bool = True
+    overview_unverified_claims: List[str] = Field(default_factory=list)
+    overview_fact_supporting_events: List[SupportingEventRef] = Field(default_factory=list)
     overview_interpretation: str = ""
     dimensions: List[ComparisonDimensionOut] = Field(default_factory=list)
     historical_developments: List[ComparisonObservationOut] = Field(default_factory=list)
@@ -240,6 +249,174 @@ class ComparisonResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Stage 6C: Deterministic Historical Patterns (/api/timeline/patterns)
+# ---------------------------------------------------------------------------
+
+
+class ProbableDuplicateGroupOut(BaseModel):
+    """Non-destructive group of probable cross-source duplicate events."""
+
+    group_id: str
+    competitor_id: int
+    competitor_name: str
+    canonical_event_id: int
+    duplicate_event_ids: List[int] = Field(default_factory=list)
+    all_event_ids: List[int] = Field(default_factory=list)
+    normalized_title: str
+    date_span_days: int = 0
+    confidence: Literal["high", "medium", "low"]
+    similarity_score: float = 0.0
+    rationale: str
+    supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+
+
+class RepeatedStrategyOut(BaseModel):
+    """Recurring competitor category or thematic strategy pattern across stored events."""
+
+    pattern_id: str
+    competitor_id: int
+    competitor_name: str
+    pattern_kind: Literal["category_recurrence", "topic_recurrence"]
+    label: str
+    category: Optional[str] = None
+    topic: Optional[str] = None
+    event_count: int
+    distinct_dates_count: int
+    first_seen_at: datetime
+    last_seen_at: datetime
+    avg_gap_days: Optional[float] = None
+    evidence_quality: Literal["strong", "moderate", "weak"]
+    thin_events_count: int = 0
+    supporting_event_ids: List[int] = Field(default_factory=list)
+    supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+    rationale: str
+
+
+class DeterministicEventLinkOut(BaseModel):
+    """Traceable cross-date relationship between two stored events."""
+
+    source_event_id: int
+    event_id: int
+    relationship_type: Literal[
+        "possible_duplicate",
+        "same_theme_follow_up",
+        "shared_entity",
+        "cross_competitor_parallel",
+        "same_category_sequence",
+    ]
+    direction: Literal["preceding", "subsequent", "same_day"]
+    scope: Literal["same_competitor", "cross_competitor"]
+    days_apart: int
+    matched_terms: List[str] = Field(default_factory=list)
+    confidence: Literal["high", "medium", "low"]
+    similarity_score: float = 0.0
+    evidence_rationale: str
+    related_event: SupportingEventRef
+
+
+class BehaviouralChangeOut(BaseModel):
+    """Windowed baseline-vs-current competitor activity comparison."""
+
+    competitor_id: int
+    competitor_name: str
+    status: Literal["detected", "insufficient_data", "no_significant_change"]
+    current_window_start: datetime
+    current_window_end: datetime
+    baseline_window_start: datetime
+    baseline_window_end: datetime
+    current_count: int
+    baseline_count: int
+    delta_count: int
+    product_launch_delta: int = 0
+    research_delta: int = 0
+    high_importance_delta: int = 0
+    category_share_changes: Dict[str, float] = Field(default_factory=dict)
+    new_categories: List[str] = Field(default_factory=list)
+    disappearing_categories: List[str] = Field(default_factory=list)
+    max_activity_gap_days: Optional[int] = None
+    summary: str
+    supporting_event_ids: List[int] = Field(default_factory=list)
+    supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+
+
+class EmergingTrendOut(BaseModel):
+    """Cross-competitor theme emerging across two or more distinct competitors."""
+
+    trend_id: str
+    topic: str
+    competitors_involved: List[str] = Field(default_factory=list)
+    competitor_ids: List[int] = Field(default_factory=list)
+    distinct_competitors_count: int
+    event_count: int
+    distinct_dates_count: int
+    first_seen_at: datetime
+    last_seen_at: datetime
+    strength: Literal["strong", "moderate", "early_signal", "insufficient_data"]
+    thin_events_count: int = 0
+    rationale: str
+    supporting_event_ids: List[int] = Field(default_factory=list)
+    supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+
+
+class EventHistoricalComparisonOut(BaseModel):
+    """Comparison of one event strictly against the competitor's earlier history."""
+
+    event_id: int
+    competitor_id: int
+    competitor_name: str
+    category: str
+    previous_same_category_count: int
+    previous_total_events_count: int
+    last_related_event: Optional[SupportingEventRef] = None
+    days_since_previous: Optional[int] = None
+    historical_matching_topics: List[str] = Field(default_factory=list)
+    continues_existing_pattern: bool = False
+    is_first_in_category: bool = True
+    mentioned_competitors: List[str] = Field(default_factory=list)
+    is_thin_source_content: bool = False
+    summary: str
+    supporting_event_ids: List[int] = Field(default_factory=list)
+    supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+
+
+class TimelinePatternsEvidenceMetaOut(BaseModel):
+    """Transparent evidence quality and threshold metadata for pattern detection."""
+
+    total_events_evaluated: int = 0
+    deduplicated_events_count: int = 0
+    probable_duplicate_events_count: int = 0
+    thin_content_events_count: int = 0
+    min_occurrences_threshold: int = 2
+    window_days: int = 14
+    include_duplicates: bool = False
+    date_span_days: int = 0
+    earliest_event_date: Optional[datetime] = None
+    latest_event_date: Optional[datetime] = None
+    categories_present: Dict[str, int] = Field(default_factory=dict)
+    deterministic_only: bool = True
+    warnings: List[str] = Field(default_factory=list)
+
+
+class TimelinePatternsResponse(BaseModel):
+    """Response returned by GET /api/timeline/patterns."""
+
+    status: Literal["completed", "insufficient_data", "partial_degraded"]
+    generated_at: datetime
+    scope_competitor_id: Optional[int] = None
+    scope_start_date: Optional[datetime] = None
+    scope_end_date: Optional[datetime] = None
+    repeated_strategies: List[RepeatedStrategyOut] = Field(default_factory=list)
+    historical_patterns: List[DeterministicEventLinkOut] = Field(default_factory=list)
+    behavioural_changes: List[BehaviouralChangeOut] = Field(default_factory=list)
+    emerging_trends: List[EmergingTrendOut] = Field(default_factory=list)
+    probable_duplicate_groups: List[ProbableDuplicateGroupOut] = Field(default_factory=list)
+    evidence_metadata: TimelinePatternsEvidenceMetaOut
+    supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+    historical_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
+    hindsight: Optional[HindsightTelemetryOut] = None
+
+
+# ---------------------------------------------------------------------------
 # Page 6: Historical Timeline (/api/timeline)
 # ---------------------------------------------------------------------------
 
@@ -250,6 +427,10 @@ class TimelineEventOut(CompetitorEventOut):
     effective_date: datetime
     date_source: Literal["published_at", "collected_at"]
     matched_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
+    is_probable_duplicate: bool = False
+    duplicate_of_event_id: Optional[int] = None
+    duplicate_group_id: Optional[str] = None
+    mentioned_competitors: List[str] = Field(default_factory=list)
 
 
 class TimelineResponse(BaseModel):
@@ -265,7 +446,7 @@ class TimelineResponse(BaseModel):
 
 
 class TimelineEventConnectionsResponse(BaseModel):
-    """Hindsight Recall longitudinal connections for a single timeline event."""
+    """Hindsight Recall and deterministic longitudinal connections for a single timeline event."""
 
     event: SupportingEventRef
     event_published_at: Optional[datetime] = None
@@ -276,3 +457,6 @@ class TimelineEventConnectionsResponse(BaseModel):
     self_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
     related_historical_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
     related_db_events: List[SupportingEventRef] = Field(default_factory=list)
+    deterministic_links: List[DeterministicEventLinkOut] = Field(default_factory=list)
+    historical_comparison: Optional[EventHistoricalComparisonOut] = None
+    probable_duplicate_group: Optional[ProbableDuplicateGroupOut] = None

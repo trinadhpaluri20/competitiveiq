@@ -14,7 +14,11 @@ from backend.schemas.stage5f import (
     ReportGenerateRequest,
     ReportListResponse,
 )
-from backend.security import rate_limit_pdf_export, require_admin_key, sanitize_public_error
+from backend.security import (
+    build_synthesis_error_http_exception,
+    rate_limit_pdf_export,
+    require_admin_key,
+)
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.insights_service import IntelligenceSynthesisError
 from backend.services.pdf_export_service import generate_report_pdf_bytes
@@ -88,12 +92,8 @@ async def generate_report(
         ) from exc
     except IntelligenceSynthesisError as exc:
         logger.warning("Report synthesis failed: %s", exc)
-        safe_msg = sanitize_public_error(
-            str(exc), fallback="Report synthesis temporarily unavailable."
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=safe_msg,
+        raise build_synthesis_error_http_exception(
+            exc, fallback="Report synthesis temporarily unavailable."
         ) from exc
 
 

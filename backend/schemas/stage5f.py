@@ -98,6 +98,8 @@ class ChatResponse(BaseModel):
     groq_model: Optional[str] = None
     answer: str
     source_evidence_facts: List[str] = Field(default_factory=list)
+    evidence_verified: bool = True
+    unverified_claims: List[str] = Field(default_factory=list)
     historical_context_summary: str
     ai_interpretation: str
     suggested_actions: List[str] = Field(default_factory=list)
@@ -197,6 +199,8 @@ class ReportDetailOut(BaseModel):
     groq_model: Optional[str] = None
     executive_summary: str
     key_developments_facts: List[str] = Field(default_factory=list)
+    evidence_verified: bool = True
+    unverified_claims: List[str] = Field(default_factory=list)
     competitor_observations: List[ReportCompetitorObservationOut] = Field(default_factory=list)
     historical_analysis: str
     evidence_backed_trends: List[str] = Field(default_factory=list)
@@ -204,6 +208,7 @@ class ReportDetailOut(BaseModel):
     suggested_actions: List[str] = Field(default_factory=list)
     evidence_limitations: Optional[str] = None
     supporting_events: List[SupportingEventRef] = Field(default_factory=list)
+    observation_supporting_events: List[SupportingEventRef] = Field(default_factory=list)
     historical_memories: List[HistoricalMemoryRef] = Field(default_factory=list)
     hindsight: HindsightTelemetryOut
     warnings: List[str] = Field(default_factory=list)

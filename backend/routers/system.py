@@ -12,7 +12,11 @@ from ai_engine.hindsight_service import HindsightService, _scrub_secret as _scru
 from backend.config import get_settings, is_placeholder
 from backend.database import check_session_connectivity, get_db
 from backend.schemas.system import ServiceStatusItem, SystemStatusResponse
-from backend.security import get_rate_limit_state, sanitize_public_error
+from backend.security import (
+    get_rate_limit_state,
+    run_cached_groq_probe,
+    sanitize_public_error,
+)
 from data_collector.sources import get_default_competitor_sources
 
 router = APIRouter(prefix="/api/system", tags=["System"])
@@ -67,7 +71,7 @@ async def get_system_status(
         detail=db_detail,
     )
 
-    # 2. Groq check (sharing process probe cache with GET /api/settings when un-overridden)
+    # 2. Groq check (sharing TTL + single-flight process probe cache with GET /api/settings)
     groq_secret = settings.groq_api_key.get_secret_value()
     if is_placeholder(groq_secret) and groq_service._api_key == groq_secret:
         services["groq"] = ServiceStatusItem(
@@ -80,48 +84,14 @@ async def get_system_status(
             if _get_groq_service in request.app.dependency_overrides
             else None
         )
-        cached_g = None
-        if cache_ttl > 0:
-            now_g = time.monotonic()
-            with rl_state.provider_probe_lock:
-                g_entry = rl_state.groq_probe_cache
-                if (
-                    g_entry is not None
-                    and (now_g - g_entry[0]) < cache_ttl
-                    and g_entry[1] == groq_cache_key
-                ):
-                    cached_g = g_entry[2]
-
-        if cached_g is not None:
-            services["groq"] = ServiceStatusItem(status=cached_g[0], detail=cached_g[1])  # type: ignore[arg-type]
-        else:
-            try:
-                res = await groq_service.check_connectivity()
-                if res.get("ok"):
-                    g_status, g_detail = (
-                        "ok",
-                        f"Connected to Groq API (model={res.get('model')}).",
-                    )
-                else:
-                    g_status, g_detail = (
-                        "error",
-                        "Groq API returned an unexpected connectivity payload.",
-                    )
-            except Exception as exc:
-                g_status = "error"
-                g_detail = sanitize_public_error(
-                    _scrub_groq_secret(str(exc), groq_service._api_key),
-                    fallback="Groq API check failed.",
-                    secrets=(groq_service._api_key,),
-                )
-            services["groq"] = ServiceStatusItem(status=g_status, detail=g_detail)  # type: ignore[arg-type]
-            if cache_ttl > 0:
-                with rl_state.provider_probe_lock:
-                    rl_state.groq_probe_cache = (
-                        time.monotonic(),
-                        groq_cache_key,
-                        (g_status, g_detail),
-                    )
+        g_status, g_detail = await run_cached_groq_probe(
+            rl_state,
+            groq_service=groq_service,
+            cache_ttl=cache_ttl,
+            cache_key=groq_cache_key,
+            scrub_secret_fn=_scrub_groq_secret,
+        )
+        services["groq"] = ServiceStatusItem(status=g_status, detail=g_detail)  # type: ignore[arg-type]
 
     # 3. Hindsight Cloud check
     hs_secret = settings.hindsight_api_key.get_secret_value()

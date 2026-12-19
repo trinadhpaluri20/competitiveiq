@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.schemas.stage5e import ComparisonRequest, ComparisonResponse
-from backend.security import rate_limit_public_ai, sanitize_public_error
+from backend.security import build_synthesis_error_http_exception, rate_limit_public_ai
 from backend.services.comparison_service import ComparisonService
 from backend.services.competitor_service import CompetitorNotFoundError
 from backend.services.insights_service import IntelligenceSynthesisError
@@ -49,11 +49,7 @@ async def compare_competitors(
         ) from exc
     except IntelligenceSynthesisError as exc:
         logger.warning("Competitor comparison synthesis failed: %s", exc)
-        safe_msg = sanitize_public_error(
-            str(exc),
+        raise build_synthesis_error_http_exception(
+            exc,
             fallback="Competitor comparison synthesis temporarily unavailable.",
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=safe_msg,
         ) from exc

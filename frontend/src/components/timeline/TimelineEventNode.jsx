@@ -94,6 +94,17 @@ export function TimelineEventNode({ event }) {
                 <Brain className="h-3 w-3" strokeWidth={1.75} />
                 {hindsightMeta.label}
               </Badge>
+              {event.is_probable_duplicate ? (
+                <Badge variant="warning">
+                  Probable Duplicate
+                  {event.duplicate_of_event_id ? ` of #${event.duplicate_of_event_id}` : ""}
+                </Badge>
+              ) : null}
+              {event.mentioned_competitors?.length > 0 ? (
+                <Badge variant="neutral">
+                  Joint / Mentions: {event.mentioned_competitors.join(", ")}
+                </Badge>
+              ) : null}
             </div>
 
             {/* Strictly Distinguished Dates */}
@@ -200,8 +211,8 @@ export function TimelineEventNode({ event }) {
               <Link2 className="h-3.5 w-3.5 text-[#4F46E5]" strokeWidth={1.75} />
               <span>
                 {connectionsOpen
-                  ? "Hide Hindsight Memory Links"
-                  : "Inspect Hindsight Memory Links"}
+                  ? "Hide Historical Links & Context"
+                  : "Inspect Historical Links & Context"}
               </span>
               {connectionsOpen ? (
                 <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -211,80 +222,209 @@ export function TimelineEventNode({ event }) {
             </button>
           </div>
 
-          {/* Expandable Hindsight Recall Drawer */}
+          {/* Expandable Deterministic History + Scoped Hindsight Recall Drawer */}
           {connectionsOpen ? (
             <div className="rounded-lg border border-[#E6EAF0] bg-[#F5F7FA] p-4 text-xs">
               {isLoadingConn ? (
                 <p className="text-[#667085]">
-                  Querying Hindsight Cloud Recall ({event.hindsight_bank_id}) for related historical memories...
+                  Computing deterministic historical links and querying scoped Hindsight Recall ({event.hindsight_bank_id})...
                 </p>
               ) : connError ? (
                 <p className="text-[#B42318]">{connError}</p>
               ) : connData ? (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[#172033]">
-                      Hindsight Recall Connections (Bank: {connData.hindsight_bank_id})
-                    </span>
-                    <Badge variant={connData.recall_success ? "success" : "warning"}>
-                      {connData.recall_success ? "Recall Succeeded" : "Recall Degraded"}
-                    </Badge>
-                  </div>
-
-                  {!connData.recall_success && connData.recall_error ? (
-                    <p className="text-[#D99525]">Recall error: {connData.recall_error}</p>
-                  ) : null}
-
-                  {connData.related_historical_memories?.length > 0 ? (
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-semibold text-[#667085] uppercase tracking-wide">
-                        Recalled Historical Context ({connData.related_historical_memories.length})
-                      </p>
-                      {connData.related_historical_memories.map((mem, idx) => (
-                        <div
-                          key={mem.memory_id || idx}
-                          className="rounded-md border border-[#E6EAF0] bg-[#FFFFFF] p-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#667085]">
-                            <span className="font-semibold text-[#172033]">
-                              {mem.competitor || "Hindsight Memory"}{" "}
-                              {mem.document_id ? `· ${mem.document_id}` : ""}
-                            </span>
-                            {mem.occurred_start ? (
-                              <span className="tabular-nums">
-                                Occurred: {formatDate(mem.occurred_start)}
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="mt-1 leading-5 text-[#172033]">{mem.text}</p>
-                          {mem.source_url ? (
-                            <a
-                              href={mem.source_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
-                            >
-                              {getHostname(mem.source_url)}
-                              <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
-                            </a>
+                <div className="space-y-4">
+                  {/* Past-only Event vs History Comparison */}
+                  {connData.historical_comparison ? (
+                    <div className="rounded-md border border-[#E6EAF0] bg-[#FFFFFF] p-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#172033]">
+                          Historical Context (Past Events Only)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              connData.historical_comparison.continues_existing_pattern
+                                ? "primary"
+                                : "neutral"
+                            }
+                            className="text-[10px]"
+                          >
+                            {connData.historical_comparison.is_first_in_category
+                              ? "First in Category"
+                              : `Continues Pattern (${connData.historical_comparison.previous_same_category_count} prior)`}
+                          </Badge>
+                          {connData.historical_comparison.days_since_previous != null ? (
+                            <Badge variant="neutral" className="text-[10px] tabular-nums">
+                              {connData.historical_comparison.days_since_previous}d since previous
+                            </Badge>
+                          ) : null}
+                          {connData.historical_comparison.is_thin_source_content ? (
+                            <Badge variant="warning" className="text-[10px]">
+                              Thin Source Teaser
+                            </Badge>
                           ) : null}
                         </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-[#667085]">
-                      No separate related historical memories were returned by Hindsight Recall for this event.
-                    </p>
-                  )}
-
-                  {connData.related_db_events?.length > 0 ? (
-                    <div className="space-y-1.5 border-t border-[#E6EAF0] pt-2.5">
-                      <p className="text-[11px] font-semibold text-[#667085] uppercase tracking-wide">
-                        Linked MySQL Historical Events ({connData.related_db_events.length})
+                      </div>
+                      <p className="leading-5 text-[#667085]">
+                        {connData.historical_comparison.summary}
                       </p>
-                      <SupportingEventsList events={connData.related_db_events} compact />
+                      {connData.historical_comparison.historical_matching_topics?.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {connData.historical_comparison.historical_matching_topics.map((topic) => (
+                            <span
+                              key={topic}
+                              className="rounded border border-[#E6EAF0] bg-[#F5F7FA] px-1.5 py-0.5 text-[10px] text-[#172033]"
+                            >
+                              {topic}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
+
+                  {/* Probable Duplicate Group */}
+                  {connData.probable_duplicate_group ? (
+                    <div className="rounded-md border border-[#D99525]/25 bg-[#D99525]/[0.06] p-3 space-y-1">
+                      <p className="font-semibold text-[#172033]">
+                        Probable Cross-Source Duplicate Group ({connData.probable_duplicate_group.confidence})
+                      </p>
+                      <p className="text-[#667085]">
+                        Canonical Event #{connData.probable_duplicate_group.canonical_event_id} · Duplicate IDs:{" "}
+                        {connData.probable_duplicate_group.duplicate_event_ids.map((id) => `#${id}`).join(", ")}.{" "}
+                        {connData.probable_duplicate_group.rationale}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {/* Deterministic Cross-Date Connections */}
+                  {connData.deterministic_links?.length > 0 ? (
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-semibold text-[#667085] uppercase tracking-wide">
+                        Deterministic Related Events ({connData.deterministic_links.length})
+                      </p>
+                      <div className="space-y-2">
+                        {connData.deterministic_links.map((link) => (
+                          <div
+                            key={`${link.source_event_id}-${link.event_id}-${link.relationship_type}`}
+                            className="rounded-md border border-[#E6EAF0] bg-[#FFFFFF] p-2.5 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge
+                                  variant={
+                                    link.relationship_type === "possible_duplicate"
+                                      ? "warning"
+                                      : link.scope === "cross_competitor"
+                                      ? "primary"
+                                      : "success"
+                                  }
+                                  className="text-[10px]"
+                                >
+                                  {formatCategoryLabel(link.relationship_type)}
+                                </Badge>
+                                <Badge variant="neutral" className="text-[10px]">
+                                  {link.scope === "cross_competitor" ? "Cross-Competitor" : "Same Competitor"}
+                                </Badge>
+                                <Badge variant="neutral" className="text-[10px] tabular-nums">
+                                  {formatCategoryLabel(link.direction)} · {link.days_apart}d apart
+                                </Badge>
+                              </div>
+                              <span className="text-[10px] font-medium text-[#667085]">
+                                {formatCategoryLabel(link.confidence)} confidence
+                              </span>
+                            </div>
+
+                            <p className="text-[#172033]">{link.evidence_rationale}</p>
+                            {link.matched_terms?.length > 0 ? (
+                              <p className="text-[10px] text-[#667085]">
+                                Matched: {link.matched_terms.join(", ")}
+                              </p>
+                            ) : null}
+                            {link.related_event ? (
+                              <SupportingEventsList events={[link.related_event]} compact />
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Scoped Hindsight Recall Connections */}
+                  <div className="space-y-2 border-t border-[#E6EAF0] pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#172033]">
+                        Scoped Hindsight Recall Connections (Bank: {connData.hindsight_bank_id})
+                      </span>
+                      <Badge variant={connData.recall_success ? "success" : "warning"}>
+                        {connData.recall_success ? "Recall Succeeded" : "Recall Degraded"}
+                      </Badge>
+                    </div>
+
+                    {!connData.recall_success && connData.recall_error ? (
+                      <p className="text-[#D99525]">Recall error: {connData.recall_error}</p>
+                    ) : null}
+
+                    {connData.related_historical_memories?.length > 0 ? (
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-semibold text-[#667085] uppercase tracking-wide">
+                          Recalled Historical Context ({connData.related_historical_memories.length})
+                        </p>
+                        {connData.related_historical_memories.map((mem, idx) => (
+                          <div
+                            key={mem.memory_id || idx}
+                            className="rounded-md border border-[#E6EAF0] bg-[#FFFFFF] p-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#667085]">
+                              <span className="font-semibold text-[#172033]">
+                                {mem.competitor || "Hindsight Memory"}{" "}
+                                {mem.document_id ? `· ${mem.document_id}` : ""}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {mem.scope ? (
+                                  <Badge variant="neutral" className="text-[10px]">
+                                    {mem.scope === "cross_competitor"
+                                      ? "Cross-Competitor"
+                                      : "Same Competitor"}
+                                  </Badge>
+                                ) : null}
+                                {mem.occurred_start ? (
+                                  <span className="tabular-nums">
+                                    Occurred: {formatDate(mem.occurred_start)}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <p className="mt-1 leading-5 text-[#172033]">{mem.text}</p>
+                            {mem.source_url ? (
+                              <a
+                                href={mem.source_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#4F46E5] hover:underline"
+                              >
+                                {getHostname(mem.source_url)}
+                                <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
+                              </a>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[#667085]">
+                        No additional in-scope prior memories were returned by Hindsight Recall for this event.
+                      </p>
+                    )}
+
+                    {connData.related_db_events?.length > 0 && !connData.deterministic_links?.length ? (
+                      <div className="space-y-1.5 border-t border-[#E6EAF0] pt-2.5">
+                        <p className="text-[11px] font-semibold text-[#667085] uppercase tracking-wide">
+                          Linked MySQL Historical Events ({connData.related_db_events.length})
+                        </p>
+                        <SupportingEventsList events={connData.related_db_events} compact />
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
             </div>

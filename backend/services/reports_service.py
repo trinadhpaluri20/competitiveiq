@@ -26,14 +26,20 @@ from backend.schemas.stage5f import (
 )
 from backend.services.comparison_service import INSUFFICIENT_EVIDENCE_MSG, _filter_events_for_dimension
 from backend.services.competitor_service import CompetitorNotFoundError
-from backend.services.insights_service import INSIGHTS_REPORT_TYPE, IntelligenceSynthesisError
+from backend.services.insights_service import INSIGHTS_ALL_SNAPSHOT_TYPES
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_all_competitors,
+    load_content_lengths,
+)
 from backend.services.stage5e_helpers import (
     build_events_digest_text,
     event_to_supporting_ref,
     gather_hindsight_evidence,
     hydrate_supporting_events,
     query_scoped_events,
+    raise_synthesis_error_from_groq,
 )
 
 logger = logging.getLogger(__name__)
@@ -192,7 +198,7 @@ class ReportsService:
         """Return user-generated saved reports while strictly excluding AI Insights snapshots."""
         stmt = (
             select(Report)
-            .where(Report.report_type != INSIGHTS_REPORT_TYPE)
+            .where(Report.report_type.notin_(INSIGHTS_ALL_SNAPSHOT_TYPES))
             .order_by(desc(Report.created_at), desc(Report.id))
         )
         if report_type and report_type.strip():
@@ -224,7 +230,7 @@ class ReportsService:
     def get_report(db: Session, *, report_id: int) -> ReportDetailOut:
         """Load one saved report payload cleanly from MySQL, hiding protected insights snapshots."""
         row = db.get(Report, report_id)
-        if row is None or row.report_type == INSIGHTS_REPORT_TYPE:
+        if row is None or row.report_type in INSIGHTS_ALL_SNAPSHOT_TYPES:
             raise ReportNotFoundError(f"Report id={report_id} not found.")
         try:
             payload = json.loads(row.content)
@@ -240,7 +246,7 @@ class ReportsService:
         row = db.get(Report, report_id)
         if row is None:
             raise ReportNotFoundError(f"Report id={report_id} not found.")
-        if row.report_type == INSIGHTS_REPORT_TYPE:
+        if row.report_type in INSIGHTS_ALL_SNAPSHOT_TYPES:
             raise ProtectedReportError(
                 "Protected AI Insights snapshots cannot be deleted from the Reports endpoint."
             )
@@ -325,7 +331,9 @@ class ReportsService:
             recall_query=recall_query,
             reflect_query=reflect_query,
             bank_id=settings.hindsight_bank_id,
-            competitors_for_tags=comp_names if len(comp_names) == 1 else None,
+            competitors_for_tags=comp_names,
+            start_date=norm_start,
+            end_date=norm_end,
             recall_max_tokens=2048,
             budget="low",
             run_reflect=use_reflect,
@@ -394,7 +402,20 @@ class ReportsService:
             )
             return self._persist_report_row(db, detail, now_utc)
 
-        events_digest = build_events_digest_text(matched_rows, max_events=24, max_chars=6800)
+        all_comps_for_patterns = load_all_competitors(db)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in matched_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            matched_rows,
+            all_competitors=all_comps_for_patterns,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1300,
+        )
+
+        events_digest = build_events_digest_text(matched_rows, max_events=24, max_chars=6000)
         reflect_block = (
             telemetry.reflect_summary[:1500]
             if telemetry.reflect_summary
@@ -409,6 +430,7 @@ class ReportsService:
             f"Report Type: {type_label} ({report_type})\n"
             f"Selected Competitors: {', '.join(comp_names)}\n"
             f"Events Matching Scope: {len(matched_rows)}\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n{events_digest}\n\n"
             f"=== HINDSIGHT REFLECT SYNTHESIS (based_on={telemetry.reflect_based_on_count}) ===\n{reflect_block}\n\n"
             f"=== HINDSIGHT RECALL MEMORIES ===\n{recall_lines}"
@@ -426,7 +448,7 @@ class ReportsService:
             )
         except GroqExtractionError as exc:
             logger.warning("Groq report generation failed (%s): %s", report_type, exc)
-            raise IntelligenceSynthesisError(str(exc)) from exc
+            raise_synthesis_error_from_groq(exc)
 
         note_by_comp_lower = {
             n.competitor_name.strip().lower(): n.analytical_note.strip()
@@ -462,19 +484,38 @@ class ReportsService:
                 )
             )
 
-        supporting_refs: List[SupportingEventRef] = hydrate_supporting_events(
+        cited_refs: List[SupportingEventRef] = hydrate_supporting_events(
             groq_rep.supporting_event_ids,
             events_by_id,
-            fallback_events=matched_rows,
-            max_fallback=5,
         )
-        # Ensure at least every cited competitor observation has source links in master reference table
-        seen_ids = {ev.event_id for ev in supporting_refs}
+        # Keep observation-level source events strictly separate from verified cited events when
+        # Groq omits valid citations so supporting_events never masquerades as claim citations.
+        observation_refs: List[SupportingEventRef] = []
+        seen_obs_ids: set[int] = set()
         for obs in comp_observations:
             for ev_ref in obs.supporting_events:
-                if ev_ref.event_id not in seen_ids:
-                    seen_ids.add(ev_ref.event_id)
-                    supporting_refs.append(ev_ref)
+                if ev_ref.event_id not in seen_obs_ids:
+                    seen_obs_ids.add(ev_ref.event_id)
+                    observation_refs.append(ev_ref)
+
+        raw_key_devs = [f.strip() for f in groq_rep.key_developments_facts if f.strip()]
+        lim_out = groq_rep.evidence_limitations.strip() if groq_rep.evidence_limitations else None
+        if cited_refs:
+            verified_key_devs = raw_key_devs
+            unverified_claims_out: List[str] = []
+            evidence_verified = True
+            supporting_refs: List[SupportingEventRef] = list(cited_refs)
+        else:
+            verified_key_devs = []
+            unverified_claims_out = raw_key_devs
+            evidence_verified = len(raw_key_devs) == 0
+            supporting_refs = []
+            if raw_key_devs:
+                notice = (
+                    "No verifiable MySQL source events were explicitly cited for the listed factual developments; "
+                    "statements are retained as unverified claims."
+                )
+                lim_out = f"{lim_out} {notice}".strip() if lim_out else notice
 
         degraded = (telemetry.recall_used and not telemetry.recall_success) or (
             telemetry.reflect_used and not telemetry.reflect_success
@@ -500,16 +541,17 @@ class ReportsService:
             status="partial_degraded" if degraded else "completed",
             groq_model=model_used,
             executive_summary=groq_rep.executive_summary.strip(),
-            key_developments_facts=[f.strip() for f in groq_rep.key_developments_facts if f.strip()],
+            key_developments_facts=verified_key_devs,
+            evidence_verified=evidence_verified,
+            unverified_claims=unverified_claims_out,
             competitor_observations=comp_observations,
             historical_analysis=resolved_historical,
             evidence_backed_trends=[t.strip() for t in groq_rep.evidence_backed_trends if t.strip()],
             opportunities_and_risks=[o.strip() for o in groq_rep.opportunities_and_risks if o.strip()],
             suggested_actions=[a.strip() for a in groq_rep.suggested_actions if a.strip()],
-            evidence_limitations=(
-                groq_rep.evidence_limitations.strip() if groq_rep.evidence_limitations else None
-            ),
+            evidence_limitations=lim_out,
             supporting_events=supporting_refs,
+            observation_supporting_events=observation_refs,
             historical_memories=memories[:12],
             hindsight=telemetry,
             warnings=warnings,

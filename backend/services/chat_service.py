@@ -16,14 +16,18 @@ from backend.models import Competitor, CompetitorEvent
 from backend.schemas.stage5e import HindsightTelemetryOut, SupportingEventRef
 from backend.schemas.stage5f import ChatHistoryTurn, ChatResponse
 from backend.services.competitor_service import CompetitorNotFoundError
-from backend.services.insights_service import IntelligenceSynthesisError
 from backend.services.intelligence_service import ensure_utc
+from backend.services.pattern_detection_service import (
+    PatternDetectionService,
+    load_content_lengths,
+)
 from backend.services.settings_service import AppSettingsService
 from backend.services.stage5e_helpers import (
     build_events_digest_text,
     gather_hindsight_evidence,
     hydrate_supporting_events,
     query_scoped_events,
+    raise_synthesis_error_from_groq,
 )
 
 logger = logging.getLogger(__name__)
@@ -244,7 +248,9 @@ class ChatService:
 
         scoped_ids: Optional[List[int]] = None
         scoped_comps: List[Competitor] = []
+        explicit_competitor_scope = False
         if competitor_ids:
+            explicit_competitor_scope = True
             for cid in competitor_ids:
                 if cid not in comp_by_id:
                     raise CompetitorNotFoundError(f"Competitor id={cid} not found.")
@@ -253,6 +259,7 @@ class ChatService:
         else:
             detected = _detect_mentioned_competitors(cleaned_q, all_comps)
             if detected:
+                explicit_competitor_scope = True
                 scoped_comps = detected
                 scoped_ids = [c.id for c in detected]
             else:
@@ -287,7 +294,9 @@ class ChatService:
             recall_query=cleaned_q,
             reflect_query=reflect_query,
             bank_id=settings.hindsight_bank_id,
-            competitors_for_tags=comp_names if len(comp_names) == 1 else None,
+            competitors_for_tags=comp_names if explicit_competitor_scope else None,
+            start_date=norm_start,
+            end_date=norm_end,
             recall_max_tokens=2048,
             budget="low",
             run_reflect=use_reflect,
@@ -327,7 +336,18 @@ class ChatService:
                 warnings=warnings,
             )
 
-        events_digest = build_events_digest_text(ranked_rows, max_events=22, max_chars=6500)
+        content_lengths_map = load_content_lengths(
+            db, [ev.content_id for ev, _ in raw_rows]
+        )
+        pattern_digest = PatternDetectionService.build_pattern_digest_text(
+            raw_rows,
+            all_competitors=all_comps,
+            content_lengths=content_lengths_map,
+            scope_start_date=norm_start,
+            scope_end_date=norm_end,
+            max_chars=1200,
+        )
+        events_digest = build_events_digest_text(ranked_rows, max_events=22, max_chars=5600)
         cat_counts: Dict[str, int] = {}
         for ev, _comp in raw_rows:
             cat_counts[ev.category] = cat_counts.get(ev.category, 0) + 1
@@ -361,6 +381,8 @@ class ChatService:
             f"Competitors in scope: {', '.join(comp_names) if comp_names else 'All'}\n"
             f"MySQL event category counts in scope ({len(raw_rows)} total): {cat_summary}\n"
             f"{history_lines}\n\n"
+            f"=== DETERMINISTIC HISTORICAL PATTERN SUMMARY (MySQL-derived facts, NOT AI interpretation) ===\n"
+            f"{pattern_digest}\n\n"
             f"=== VERIFIED MYSQL EVENTS (cite ONLY these event_id integers) ===\n"
             f"{events_digest or 'No MySQL events in scope.'}\n\n"
             f"=== HINDSIGHT REFLECT CONTEXT (used={telemetry.reflect_used}, based_on={telemetry.reflect_based_on_count}) ===\n"
@@ -381,14 +403,30 @@ class ChatService:
             )
         except GroqExtractionError as exc:
             logger.warning("Groq AI chat synthesis failed: %s", exc)
-            raise IntelligenceSynthesisError(str(exc)) from exc
+            raise_synthesis_error_from_groq(exc)
 
         supporting_refs: List[SupportingEventRef] = hydrate_supporting_events(
             groq_ans.supporting_event_ids,
             events_by_id,
-            fallback_events=ranked_rows if raw_rows else None,
-            max_fallback=3,
         )
+        raw_evidence_facts = [
+            f.strip() for f in groq_ans.source_evidence_facts if f.strip()
+        ]
+        limitations_out = groq_ans.limitations.strip() if groq_ans.limitations else None
+        if supporting_refs:
+            verified_facts_out = raw_evidence_facts
+            unverified_claims_out: List[str] = []
+            evidence_verified = True
+        else:
+            verified_facts_out = []
+            unverified_claims_out = raw_evidence_facts
+            evidence_verified = len(raw_evidence_facts) == 0
+            if raw_evidence_facts:
+                notice = (
+                    "No verifiable MySQL source events were cited for the factual statements above; "
+                    "treat them as unverified AI claims."
+                )
+                limitations_out = f"{limitations_out} {notice}".strip() if limitations_out else notice
 
         degraded = (telemetry.recall_used and not telemetry.recall_success) or (
             telemetry.reflect_used and not telemetry.reflect_success
@@ -399,11 +437,13 @@ class ChatService:
             question=cleaned_q,
             groq_model=model_used,
             answer=groq_ans.answer.strip(),
-            source_evidence_facts=[f.strip() for f in groq_ans.source_evidence_facts if f.strip()],
+            source_evidence_facts=verified_facts_out,
+            evidence_verified=evidence_verified,
+            unverified_claims=unverified_claims_out,
             historical_context_summary=groq_ans.historical_context_summary.strip(),
             ai_interpretation=groq_ans.ai_interpretation.strip(),
             suggested_actions=[a.strip() for a in groq_ans.suggested_actions if a.strip()],
-            limitations=groq_ans.limitations.strip() if groq_ans.limitations else None,
+            limitations=limitations_out,
             detected_competitors=comp_names,
             supporting_events=supporting_refs,
             historical_memories=memories[:12],
