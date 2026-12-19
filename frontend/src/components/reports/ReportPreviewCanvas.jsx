@@ -46,6 +46,23 @@ export function ReportPreviewCanvas({
       <Card className="overflow-hidden border-[#E6EAF0] bg-[#FFFFFF]">
         {/* Toolbar / Metadata Banner */}
         <div className="border-b border-[#E6EAF0] bg-[#FFFFFF] p-5 md:p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#E6EAF0] pb-3.5">
+            <picture className="flex items-center">
+              <source srcSet="/assets/competitoriq-logo-horizontal.webp" type="image/webp" />
+              <img
+                src="/assets/competitoriq-logo-horizontal.png"
+                alt="CompetitorIQ"
+                width={1024}
+                height={183}
+                decoding="async"
+                className="block h-6 w-auto object-contain object-left"
+              />
+            </picture>
+            <span className="text-[11px] font-medium tracking-wide text-[#667085]">
+              Analyze • Monitor • Grow
+            </span>
+          </div>
+
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center gap-2">

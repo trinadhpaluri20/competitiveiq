@@ -13,7 +13,7 @@ import {
   Settings,
   X,
 } from "lucide-react";
-import { NavLink } from "react-router-dom";
+import { NavLink, Link } from "react-router-dom";
 import { cn } from "../../utils/cn";
 
 export const NAV_ITEMS = [
@@ -28,16 +28,44 @@ export const NAV_ITEMS = [
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
-function LogoPlaceholder({ compact }) {
+function BrandLogo({ compact, onNavigate }) {
   return (
-    <div
-      aria-label="CompetitorIQ logo placeholder"
-      title="Logo placeholder"
+    <Link
+      to="/"
+      onClick={onNavigate}
+      aria-label="CompetitorIQ — Go to Dashboard"
+      title={compact ? "CompetitorIQ — Analyze • Monitor • Grow" : "CompetitorIQ"}
       className={cn(
-        "rounded-lg border border-dashed border-[#E6EAF0] bg-[#F5F7FA]",
-        compact ? "h-9 w-9 shrink-0" : "h-9 w-full"
+        "flex items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30",
+        compact ? "h-9 w-9 shrink-0 justify-center" : "min-w-0 flex-1"
       )}
-    />
+    >
+      {compact ? (
+        <picture className="flex h-9 w-9 items-center justify-center">
+          <source srcSet="/assets/competitoriq-symbol.webp" type="image/webp" />
+          <img
+            src="/assets/competitoriq-symbol.png"
+            alt="CompetitorIQ"
+            width={512}
+            height={512}
+            decoding="async"
+            className="h-9 w-9 object-contain"
+          />
+        </picture>
+      ) : (
+        <picture className="flex min-w-0 items-center">
+          <source srcSet="/assets/competitoriq-logo-horizontal.webp" type="image/webp" />
+          <img
+            src="/assets/competitoriq-logo-horizontal.png"
+            alt="CompetitorIQ"
+            width={1024}
+            height={183}
+            decoding="async"
+            className="block h-auto max-h-9 w-full max-w-[184px] object-contain object-left"
+          />
+        </picture>
+      )}
+    </Link>
   );
 }
 
@@ -137,7 +165,7 @@ export function Sidebar({
             collapsed ? "justify-center px-3" : "justify-between gap-2 px-4"
           )}
         >
-          <LogoPlaceholder compact={collapsed} />
+          <BrandLogo compact={collapsed} />
           {!collapsed ? (
             <button
               type="button"
@@ -179,7 +207,7 @@ export function Sidebar({
           />
           <aside className="relative z-50 flex w-64 max-w-[82vw] flex-col border-r border-[#E6EAF0] bg-[#FFFFFF]">
             <div className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-[#E6EAF0] px-4">
-              <LogoPlaceholder compact={false} />
+              <BrandLogo compact={false} onNavigate={onCloseMobile} />
               <button
                 type="button"
                 onClick={onCloseMobile}
